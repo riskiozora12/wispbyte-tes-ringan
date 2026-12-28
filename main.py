@@ -1,4 +1,4 @@
-import os, json, time, re, urllib.request, urllib.error, urllib.parse, threading, base64, uuid
+import os, json, time, re, io, zipfile, csv as csvmod, html as htmlmod, urllib.request, urllib.error, urllib.parse, threading, base64, uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from datetime import datetime, timezone, timedelta
 
@@ -29,6 +29,7 @@ HELP = ("Perintah:\n"
         "/gambar <deskripsi> - buat gambar AI gratis\n"
         "/txt <isi> - kirim isi sebagai file txt\n"
         "/txtai <perintah> - jawaban AI sebagai file txt\n"
+        "/pdf /docx /xlsx /csv /md /json /html <perintah> - file format itu\n"
         "/ringkas <teks> - ringkas teks\n"
         "/terjemah <teks> - terjemahkan (otomatis arahnya)\n"
         "/singkat - mode hemat token (default)\n"
@@ -144,19 +145,142 @@ def send_photo(chat_id, img, caption):
         return json.load(r)
 
 
-def send_document(chat_id, filename, data, caption=""):
+def send_document(chat_id, filename, data, caption="", ctype="text/plain"):
     boundary = uuid.uuid4().hex
     parts = []
     for name, val in [("chat_id", str(chat_id)), ("caption", caption[:1000])]:
         parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{val}\r\n".encode())
     parts.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"{filename}\"\r\n"
-                  "Content-Type: text/plain\r\n\r\n").encode() + data + b"\r\n")
+                  "Content-Type: "+ctype+"\r\n\r\n").encode() + data + b"\r\n")
     parts.append(f"--{boundary}--\r\n".encode())
     req = urllib.request.Request(
         f"https://api.telegram.org/bot{TG_TOKEN}/sendDocument", data=b"".join(parts),
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"}, method="POST")
     with urllib.request.urlopen(req, timeout=60) as r:
         return json.load(r)
+
+
+def make_pdf(text):
+    lines=[]
+    for para in text.split("\n"):
+        while len(para)>95:
+            cut=para.rfind(" ",0,95)
+            if cut<20: cut=95
+            lines.append(para[:cut]); para=para[cut:].strip()
+        lines.append(para)
+    pages=[lines[i:i+45] for i in range(0,len(lines),45)] or [[]]
+    objs=[]; page_ids=[]
+    content_ids=[]
+    # object 1 catalog, 2 pages, 3 font, then per page: page, content
+    for i,page in enumerate(pages):
+        pid=4+i*2; cid=pid+1; page_ids.append(pid); content_ids.append(cid)
+    def esc(t):
+        return t.encode("latin-1","replace").decode("latin-1").replace("\\","\\\\").replace("(","\\(").replace(")","\\)")
+    objs.append(b"<< /Type /Catalog /Pages 2 0 R >>")
+    kids=" ".join(f"{i} 0 R" for i in page_ids)
+    objs.append(f"<< /Type /Pages /Kids [{kids}] /Count {len(pages)} >>".encode())
+    objs.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    for page in pages:
+        objs.append(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents "+str(content_ids[len(objs)//2-1] if False else 0).encode()+b" 0 R >>")
+        stream=["BT /F1 11 Tf 50 790 Td 14 TL"]
+        for ln in page:
+            stream.append(f"({esc(ln)}) Tj T*")
+        stream.append("ET")
+        data="\n".join(stream).encode("latin-1","replace")
+        objs.append(b"<< /Length "+str(len(data)).encode()+b" >>\nstream\n"+data+b"\nendstream")
+    # fix Contents refs
+    for i,cid in enumerate(content_ids):
+        idx=3+i*2
+        objs[idx]=objs[idx].replace(b"/Contents 0 0 R", f"/Contents {cid} 0 R".encode())
+    out=bytearray(b"%PDF-1.4\n"); offsets=[]
+    for i,obj in enumerate(objs,1):
+        offsets.append(len(out))
+        out+=f"{i} 0 obj\n".encode()+obj+b"\nendobj\n"
+    xref=len(out)
+    out+=f"xref\n0 {len(objs)+1}\n".encode()+b"0000000000 65535 f \n"
+    for o in offsets:
+        out+=f"{o:010d} 00000 n \n".encode()
+    out+=f"trailer\n<< /Size {len(objs)+1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF".encode()
+    return bytes(out)
+
+def make_docx(text):
+    paras="".join(f"<w:p><w:r><w:t xml:space=\"preserve\">{htmlmod.escape(ln)}</w:t></w:r></w:p>" for ln in text.split("\n"))
+    doc=('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+         '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'+paras+'</w:body></w:document>')
+    ct=('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+    rels=('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+          '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+    buf=io.BytesIO()
+    with zipfile.ZipFile(buf,"w",zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml",ct); z.writestr("_rels/.rels",rels); z.writestr("word/document.xml",doc)
+    return buf.getvalue()
+
+def make_xlsx(csv_text):
+    rows=list(csvmod.reader(io.StringIO(csv_text)))
+    if not rows: rows=[["kosong"]]
+    def col(n):
+        r=""
+        n+=1
+        while n: n,rem=divmod(n-1,26); r=chr(65+rem)+r
+        return r
+    sheet_rows=""
+    for ri,row in enumerate(rows,1):
+        cells=""
+        for ci,val in enumerate(row):
+            cells+=f'<c r="{col(ci)}{ri}" t="inlineStr"><is><t xml:space="preserve">{htmlmod.escape(str(val))}</t></is></c>'
+        sheet_rows+=f'<row r="{ri}">{cells}</row>'
+    sheet=('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+           '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'+sheet_rows+'</sheetData></worksheet>')
+    wb=('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>')
+    ct=('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>')
+    rels=('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+          '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+    wbrels=('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+    buf=io.BytesIO()
+    with zipfile.ZipFile(buf,"w",zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml",ct); z.writestr("_rels/.rels",rels)
+        z.writestr("xl/workbook.xml",wb); z.writestr("xl/_rels/workbook.xml.rels",wbrels)
+        z.writestr("xl/worksheets/sheet1.xml",sheet)
+    return buf.getvalue()
+
+FILE_TYPES={
+ "txt":("zoara.txt","text/plain"),"md":("zoara.md","text/markdown"),
+ "csv":("zoara.csv","text/csv"),"json":("zoara.json","application/json"),
+ "html":("zoara.html","text/html"),"pdf":("zoara.pdf","application/pdf"),
+ "docx":("zoara.docx","application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+ "xlsx":("zoara.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+}
+def kirim_file_ai(chat_id, ext, perintah):
+    typing(chat_id)
+    fmt={"csv":"Keluarkan HANYA data CSV valid dengan baris header, tanpa penjelasan, tanpa code fence.",
+         "xlsx":"Keluarkan HANYA data CSV valid dengan baris header, tanpa penjelasan, tanpa code fence.",
+         "json":"Keluarkan HANYA JSON valid, tanpa penjelasan, tanpa code fence.",
+         "html":"Keluarkan HANYA dokumen HTML lengkap sederhana, tanpa code fence.",
+         "md":"Keluarkan dalam format Markdown rapi, tanpa code fence pembungkus."}.get(ext,"")
+    isi=ask_ai(chat_id,(perintah+("\n"+fmt if fmt else "")).strip())
+    isi=re.sub(r"^```[a-z]*\n|```$","",isi.strip(),flags=re.M).strip()
+    nama,ctype=FILE_TYPES[ext]
+    if ext=="pdf": data=make_pdf(isi)
+    elif ext=="docx": data=make_docx(isi)
+    elif ext=="xlsx": data=make_xlsx(isi)
+    else: data=isi.encode()
+    send_document(chat_id,nama,data,f"File {ext} dari Zoara",ctype)
 
 def gen_image(chat_id, prompt):
     if not prompt:
@@ -236,14 +360,14 @@ def handle(chat_id, uid, msg):
     # konteks reply
     reply = msg.get("reply_to_message") or {}
     rtext = (reply.get("text") or reply.get("caption") or "").strip()
-    mtxt = re.match(r"(?i)^(buat|buatkan|bikin|kirim|kirimkan)\s+(file\s+)?(txt|teks)\s*(berisi|tentang|isinya)?\s*(.+)$", text)
+    mtxt = re.match(r"(?i)^(buat|buatkan|bikin|kirim|kirimkan)\s+(file\s+)?(txt|teks|pdf|csv|md|markdown|json|html|docx|word|xlsx|excel)\s*(berisi|tentang|isinya)?\s*(.+)$", text)
     if mtxt:
         typing(chat_id)
         try:
-            isi = ask_ai(chat_id, mtxt.group(5).strip())
-            send_document(chat_id, "zoara.txt", isi.encode(), "File txt dari Zoara")
+            ext = {"teks":"txt","markdown":"md","word":"docx","excel":"xlsx"}.get(mtxt.group(3).lower(), mtxt.group(3).lower())
+            kirim_file_ai(chat_id, ext, mtxt.group(5).strip())
         except Exception as e:
-            send(chat_id, f"Error buat file txt: {e}")
+            send(chat_id, f"Error buat file: {e}")
         return
     m = re.match(r"(?i)^(buat|buatkan|bikin|bikinkan|generate|gambar|lukis|draw)\s+(gambar|foto|ilustrasi|image)?\s*(.+)$", text)
     if m and (m.group(2) or m.group(1).lower() in ("gambar", "lukis", "draw")):
@@ -282,6 +406,15 @@ def handle(chat_id, uid, msg):
                 send_document(chat_id, "zoara.txt", isi.encode(), "File txt dari Zoara")
             except Exception as e:
                 send(chat_id, f"Error buat file txt: {e}")
+    elif cmd.lstrip("/") in FILE_TYPES:
+        ext = cmd.lstrip("/")
+        if not arg and not rtext:
+            send(chat_id, f"Format: /{ext} perintah buat AI")
+        else:
+            try:
+                kirim_file_ai(chat_id, ext, arg or rtext)
+            except Exception as e:
+                send(chat_id, f"Error buat file {ext}: {e}")
     elif cmd == "/ringkas":
         if not arg and not rtext:
             send(chat_id, "Format: /ringkas teksnya, atau reply pesan lalu /ringkas")
@@ -318,7 +451,7 @@ def handle(chat_id, uid, msg):
         except Exception as e:
             send(chat_id, f"Error token: {e}")
     elif cmd == "/ping":
-        send(chat_id, "Pong, bot hidup v7.")
+        send(chat_id, "Pong, bot hidup v8.")
     elif cmd == "/id":
         send(chat_id, f"ID Telegram kamu: {uid}\nID chat: {chat_id}")
     elif cmd == "/status":
@@ -328,7 +461,7 @@ def handle(chat_id, uid, msg):
             tok = usage_text()
         except Exception as e:
             tok = f"token: error {e}"
-        send(chat_id, f"Bot hidup v7\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
+        send(chat_id, f"Bot hidup v8\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
     elif cmd.startswith("/"):
         send(chat_id, "Perintah tidak dikenal.\n\n" + HELP)
     else:
@@ -383,7 +516,7 @@ def bot_loop():
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         missing = [n for n, v in [("TELEGRAM_BOT_TOKEN", TG_TOKEN), ("APMIX_API_KEY", APMIX_KEY)] if not v]
-        body = (f"bot telegram ai v7 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
+        body = (f"bot telegram ai v8 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
                 f"{datetime.now(timezone.utc).isoformat()}").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
