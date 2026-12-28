@@ -78,7 +78,13 @@ def apmix_chat(msgs, max_tokens):
         try:
             with urllib.request.urlopen(req, timeout=120) as r:
                 out = json.load(r)
-            return out["choices"][0]["message"]["content"].strip()
+            ans = (out["choices"][0]["message"].get("content") or "").strip()
+            if ans:
+                return ans
+            if attempt == 1:
+                raise RuntimeError("AI membalas kosong, coba kirim lagi atau pakai /detail")
+            body = json.dumps({"model": MODEL, "messages": msgs, "max_tokens": max(max_tokens, 2000)}).encode()
+            time.sleep(2)
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "ignore")[:300]
             last = RuntimeError(f"HTTP {e.code}: {detail}")
@@ -198,7 +204,7 @@ def handle(chat_id, uid, msg):
             typing(chat_id)
             try:
                 _, data = tg_file_bytes(doc["file_id"], limit=200_000)
-                isi = data.decode("utf-8", "ignore")[:30000]
+                isi = data.decode("utf-8", "ignore")[:12000]
                 prompt = caption or "Ringkas dan jelaskan isi file ini singkat dalam Bahasa Indonesia."
                 send(chat_id, ask_ai(chat_id, f"{prompt}\n\n--- isi {name} ---\n{isi}"))
             except Exception as e:
@@ -267,7 +273,7 @@ def handle(chat_id, uid, msg):
         except Exception as e:
             send(chat_id, f"Error token: {e}")
     elif cmd == "/ping":
-        send(chat_id, "Pong, bot hidup v4.")
+        send(chat_id, "Pong, bot hidup v5.")
     elif cmd == "/id":
         send(chat_id, f"ID Telegram kamu: {uid}\nID chat: {chat_id}")
     elif cmd == "/status":
@@ -277,7 +283,7 @@ def handle(chat_id, uid, msg):
             tok = usage_text()
         except Exception as e:
             tok = f"token: error {e}"
-        send(chat_id, f"Bot hidup v4\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
+        send(chat_id, f"Bot hidup v5\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
     elif cmd.startswith("/"):
         send(chat_id, "Perintah tidak dikenal.\n\n" + HELP)
     else:
@@ -332,7 +338,7 @@ def bot_loop():
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         missing = [n for n, v in [("TELEGRAM_BOT_TOKEN", TG_TOKEN), ("APMIX_API_KEY", APMIX_KEY)] if not v]
-        body = (f"bot telegram ai v4 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
+        body = (f"bot telegram ai v5 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
                 f"{datetime.now(timezone.utc).isoformat()}").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
