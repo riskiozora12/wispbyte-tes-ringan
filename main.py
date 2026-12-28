@@ -121,6 +121,26 @@ def bot_loop():
                 elif text == "/reset":
                     HIST.pop(chat_id, None)
                     send(chat_id, "Ingatan chat dihapus.")
+                elif text in ("/help", "/menu"):
+                    send(chat_id, "Perintah:\n/start - mulai\n/help - daftar perintah\n/token - sisa token Apmix\n/model - model yang dipakai\n/models - daftar model tersedia\n/ping - cek bot hidup\n/reset - hapus ingatan chat\n\nKirim teks atau gambar, nanti dianalisa AI.")
+                elif text == "/model":
+                    send(chat_id, f"Model: {MODEL}")
+                elif text == "/ping":
+                    send(chat_id, "Pong, bot hidup.")
+                elif text in ("/token", "/usage", "/kuota"):
+                    try:
+                        req = urllib.request.Request("https://api.apmix.ai/v1/usage", headers={"Authorization": f"Bearer {APMIX_KEY}"})
+                        with urllib.request.urlopen(req, timeout=30) as r:
+                            u = json.load(r)
+                        lines = [f"Plan: {u.get('plan','?')}"]
+                        if u.get("allowance") is not None: lines.append(f"Kuota: {u['allowance']:,}")
+                        if u.get("used") is not None: lines.append(f"Terpakai: {u['used']:,}")
+                        if u.get("remaining") is not None: lines.append(f"Sisa token: {u['remaining']:,}")
+                        if u.get("topup_remaining") is not None: lines.append(f"Topup sisa: {u['topup_remaining']:,}")
+                        lines.append(f"Reset: {u.get('resets_at') or 'tidak ada'}")
+                        send(chat_id, "\n".join(lines))
+                    except Exception as e:
+                        send(chat_id, f"Error token: {e}")
                 elif text == "/models":
                     try:
                         req = urllib.request.Request("https://api.apmix.ai/v1/models", headers={"Authorization": f"Bearer {APMIX_KEY}"})
