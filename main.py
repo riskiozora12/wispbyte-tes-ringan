@@ -96,7 +96,8 @@ def bot_loop():
 
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
-        body = (f"bot telegram ai {'siap' if STATE['ready'] else 'menunggu TELEGRAM_BOT_TOKEN dan APMIX_API_KEY di .env'} "
+        missing = [n for n, v in [("TELEGRAM_BOT_TOKEN", TG_TOKEN), ("APMIX_API_KEY", APMIX_KEY)] if not v]
+        body = (f"bot telegram ai {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
                 f"{datetime.now(timezone.utc).isoformat()}").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
