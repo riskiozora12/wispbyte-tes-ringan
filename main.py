@@ -12,7 +12,7 @@ if os.path.exists(".env"):
 
 TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 APMIX_KEY = os.environ.get("APMIX_API_KEY", "")
-MODEL = os.environ.get("APMIX_MODEL", "hy4-flash-free")
+MODEL = os.environ.get("APMIX_MODEL", "hy4.1-flash-free")
 PORT = int(os.environ.get("PORT") or os.environ.get("SERVER_PORT") or 9736)
 STATE = {"ready": bool(TG_TOKEN and APMIX_KEY), "owner": None, "last": None}
 HIST = {}
