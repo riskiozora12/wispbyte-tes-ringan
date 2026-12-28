@@ -1,6 +1,6 @@
-import os, json, time, urllib.request, urllib.error, threading, base64
+import os, json, time, urllib.request, urllib.error, urllib.parse, threading, base64, uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 # baca .env sederhana bila ada (panel Wispbyte: upload file .env)
 if os.path.exists(".env"):
@@ -14,8 +14,30 @@ TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 APMIX_KEY = os.environ.get("APMIX_API_KEY", "")
 MODEL = os.environ.get("APMIX_MODEL", "tencent/hy4.1-flash-free")
 PORT = int(os.environ.get("PORT") or os.environ.get("SERVER_PORT") or 9736)
+START = time.time()
 STATE = {"ready": bool(TG_TOKEN and APMIX_KEY), "owner": None, "last": None}
 HIST = {}
+MODE = {}  # chat_id -> "singkat" | "detail"
+SYS_SINGKAT = ("Kamu asisten AI berbahasa Indonesia. Hemat token: jawab sangat singkat, langsung ke inti, "
+               "maksimal 3 kalimat kecuali user minta detail. Jangan ulangi pertanyaan, jangan basa-basi. "
+               "Jujur bila tidak tahu.")
+SYS_DETAIL = ("Kamu asisten AI berbahasa Indonesia yang membantu. Jawab lengkap, jelas, dan terstruktur "
+              "bila perlu. Jujur bila tidak tahu, jangan mengarang.")
+HELP = ("Perintah:\n"
+        "/help - daftar perintah\n"
+        "/token - sisa token Apmix\n"
+        "/gambar <deskripsi> - buat gambar AI gratis\n"
+        "/ringkas <teks> - ringkas teks\n"
+        "/terjemah <teks> - terjemahkan (otomatis arahnya)\n"
+        "/singkat - mode hemat token (default)\n"
+        "/detail - mode jawaban lengkap\n"
+        "/model - model yang dipakai\n"
+        "/models - daftar model tersedia\n"
+        "/status - status bot dan uptime\n"
+        "/ping - cek bot hidup\n"
+        "/id - id Telegram kamu\n"
+        "/reset - hapus ingatan chat\n\n"
+        "Kirim teks untuk chat, foto untuk dianalisa, atau file teks (.txt/.md/.json/.csv/.log) untuk dibaca AI.")
 
 def load_owner():
     try:
@@ -36,53 +58,252 @@ def tg(method, payload=None, timeout=35):
         return json.load(r)
 
 def send(chat_id, text):
+    text = text or "(kosong)"
     for i in range(0, len(text), 4000):
         tg("sendMessage", {"chat_id": chat_id, "text": text[i:i+4000]}, timeout=20)
+
+def typing(chat_id):
+    try:
+        tg("sendChatAction", {"chat_id": chat_id, "action": "typing"}, timeout=10)
+    except Exception:
+        pass
+
+def apmix_chat(msgs, max_tokens):
+    body = json.dumps({"model": MODEL, "messages": msgs, "max_tokens": max_tokens}).encode()
+    last = None
+    for attempt in range(2):
+        req = urllib.request.Request(
+            "https://api.apmix.ai/v1/chat/completions", data=body,
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {APMIX_KEY}"}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                out = json.load(r)
+            return out["choices"][0]["message"]["content"].strip()
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", "ignore")[:300]
+            last = RuntimeError(f"HTTP {e.code}: {detail}")
+            if e.code not in (429, 500, 502, 503) or attempt == 1:
+                raise last
+            time.sleep(3)
+    raise last
+
+def sys_prompt(chat_id):
+    return SYS_DETAIL if MODE.get(chat_id) == "detail" else SYS_SINGKAT
+
+def max_tok(chat_id):
+    return 2000 if MODE.get(chat_id) == "detail" else 700
 
 def ask_ai(chat_id, text):
     hist = HIST.setdefault(chat_id, [])
     hist.append({"role": "user", "content": text})
-    msgs = [{"role": "system", "content": "Kamu asisten AI berbahasa Indonesia. Hemat token: jawab sangat singkat, langsung ke inti, maksimal 3 kalimat kecuali user minta detail. Jangan ulangi pertanyaan, jangan basa-basi. Jujur bila tidak tahu."}] + hist[-6:]
-    req = urllib.request.Request(
-        "https://api.apmix.ai/v1/chat/completions",
-        data=json.dumps({"model": MODEL, "messages": msgs, "max_tokens": 700}).encode(),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {APMIX_KEY}"}, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=120) as r:
-            out = json.load(r)
-    except urllib.error.HTTPError as e:
-        raise RuntimeError(f"HTTP {e.code}: {e.read().decode('utf-8','ignore')[:300]}")
-    ans = out["choices"][0]["message"]["content"].strip()
+    msgs = [{"role": "system", "content": sys_prompt(chat_id)}] + hist[-6:]
+    ans = apmix_chat(msgs, max_tok(chat_id))
     hist.append({"role": "assistant", "content": ans})
+    del hist[:-12]
     return ans
 
-
-def ask_ai_image(chat_id, file_id, caption):
+def tg_file_bytes(file_id, limit=10_000_000):
     info = tg("getFile", {"file_id": file_id}, timeout=20)
     path = info["result"]["file_path"]
     with urllib.request.urlopen(f"https://api.telegram.org/file/bot{TG_TOKEN}/{path}", timeout=60) as r:
-        img = r.read()
-    if len(img) > 10_000_000:
-        raise RuntimeError("gambar di atas 10 MB")
+        data = r.read(limit + 1)
+    if len(data) > limit:
+        raise RuntimeError(f"file di atas {limit // 1_000_000} MB")
+    return path, data
+
+def ask_ai_image(chat_id, file_id, caption):
+    path, img = tg_file_bytes(file_id)
     mime = "image/png" if path.lower().endswith(".png") else "image/jpeg"
     b64 = base64.b64encode(img).decode()
     prompt = caption or "Analisa gambar ini, jelaskan isinya dengan singkat dan jelas dalam Bahasa Indonesia."
-    msgs = [{"role": "system", "content": "Kamu asisten AI berbahasa Indonesia. Hemat token: jawab sangat singkat, langsung ke inti, maksimal 3 kalimat kecuali user minta detail. Jangan ulangi pertanyaan, jangan basa-basi. Jujur bila tidak tahu."},
+    msgs = [{"role": "system", "content": sys_prompt(chat_id)},
             {"role": "user", "content": [{"type": "text", "text": prompt},
                                           {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}]}]
+    return apmix_chat(msgs, max_tok(chat_id))
+
+def send_photo(chat_id, img, caption):
+    boundary = uuid.uuid4().hex
+    parts = []
+    for name, val in [("chat_id", str(chat_id)), ("caption", caption[:1000])]:
+        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{val}\r\n".encode())
+    parts.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"gambar.jpg\"\r\n"
+                  "Content-Type: image/jpeg\r\n\r\n").encode() + img + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
     req = urllib.request.Request(
-        "https://api.apmix.ai/v1/chat/completions",
-        data=json.dumps({"model": MODEL, "messages": msgs, "max_tokens": 700}).encode(),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {APMIX_KEY}"}, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=120) as r:
-            out = json.load(r)
-    except urllib.error.HTTPError as e:
-        raise RuntimeError(f"HTTP {e.code}: {e.read().decode('utf-8','ignore')[:300]}")
-    return out["choices"][0]["message"]["content"].strip()
+        f"https://api.telegram.org/bot{TG_TOKEN}/sendPhoto", data=b"".join(parts),
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"}, method="POST")
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.load(r)
+
+def gen_image(chat_id, prompt):
+    if not prompt:
+        send(chat_id, "Format: /gambar deskripsi gambarnya")
+        return
+    typing(chat_id)
+    q = urllib.parse.quote(prompt)
+    last = None
+    for model in ("turbo", "flux"):
+        url = f"https://image.pollinations.ai/prompt/{q}?width=1024&height=1024&nologo=true&model={model}"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=120) as r:
+                img = r.read()
+                ctype = r.headers.get("Content-Type", "")
+            if ctype.startswith("image/") and len(img) > 1000:
+                send_photo(chat_id, img, prompt)
+                return
+            last = RuntimeError(f"respons bukan gambar ({ctype})")
+        except urllib.error.HTTPError as e:
+            last = RuntimeError(f"HTTP {e.code} (biasanya batas gratis 1 gambar/45 detik, tunggu sebentar)")
+        except Exception as e:
+            last = e
+    send(chat_id, f"Gagal buat gambar: {last}")
+
+def usage_text():
+    req = urllib.request.Request("https://api.apmix.ai/v1/usage",
+                                 headers={"Authorization": f"Bearer {APMIX_KEY}"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        u = json.load(r)
+    lines = [f"Plan: {u.get('plan', '?')}"]
+    if u.get("allowance") is not None: lines.append(f"Kuota: {u['allowance']:,}")
+    if u.get("used") is not None: lines.append(f"Terpakai: {u['used']:,}")
+    if u.get("remaining") is not None: lines.append(f"Sisa token: {u['remaining']:,}")
+    if u.get("topup_remaining") is not None: lines.append(f"Topup sisa: {u['topup_remaining']:,}")
+    lines.append(f"Reset: {u.get('resets_at') or 'tidak ada'}")
+    return "\n".join(lines)
+
+def handle(chat_id, uid, msg):
+    text = (msg.get("text") or "").strip()
+    photo = msg.get("photo") or []
+    doc = msg.get("document") or {}
+    caption = (msg.get("caption") or "").strip()
+    if photo:
+        typing(chat_id)
+        try:
+            send(chat_id, ask_ai_image(chat_id, photo[-1]["file_id"], caption))
+        except Exception as e:
+            send(chat_id, f"Error AI gambar: {e}")
+        return
+    if doc:
+        name = (doc.get("file_name") or "").lower()
+        mime = doc.get("mime_type") or ""
+        if mime.startswith("image/"):
+            typing(chat_id)
+            try:
+                send(chat_id, ask_ai_image(chat_id, doc["file_id"], caption))
+            except Exception as e:
+                send(chat_id, f"Error AI gambar: {e}")
+            return
+        if name.endswith((".txt", ".md", ".json", ".csv", ".log", ".py", ".js")) or mime.startswith("text/"):
+            typing(chat_id)
+            try:
+                _, data = tg_file_bytes(doc["file_id"], limit=200_000)
+                isi = data.decode("utf-8", "ignore")[:30000]
+                prompt = caption or "Ringkas dan jelaskan isi file ini singkat dalam Bahasa Indonesia."
+                send(chat_id, ask_ai(chat_id, f"{prompt}\n\n--- isi {name} ---\n{isi}"))
+            except Exception as e:
+                send(chat_id, f"Error baca file: {e}")
+            return
+        send(chat_id, "File itu belum bisa kubaca. Kirim foto, atau file teks (.txt/.md/.json/.csv/.log).")
+        return
+    if not text:
+        if msg.get("voice") or msg.get("audio") or msg.get("video") or msg.get("video_note"):
+            send(chat_id, "Pesan suara/video belum bisa kudengar. Kirim teks, foto, atau file teks saja.")
+        return
+    # konteks reply
+    reply = msg.get("reply_to_message") or {}
+    rtext = (reply.get("text") or reply.get("caption") or "").strip()
+    cmd, _, arg = text.partition(" ")
+    cmd = cmd.lower().split("@")[0]
+    arg = arg.strip()
+    if cmd == "/start":
+        send(chat_id, "Halo, kirim pertanyaan apa saja.\n\n" + HELP)
+    elif cmd in ("/help", "/menu"):
+        send(chat_id, HELP)
+    elif cmd == "/reset":
+        HIST.pop(chat_id, None)
+        send(chat_id, "Ingatan chat dihapus.")
+    elif cmd == "/singkat":
+        MODE[chat_id] = "singkat"
+        send(chat_id, "Mode singkat/hemat token aktif.")
+    elif cmd == "/detail":
+        MODE[chat_id] = "detail"
+        send(chat_id, "Mode detail aktif, jawaban lebih lengkap (token lebih boros).")
+    elif cmd == "/gambar":
+        gen_image(chat_id, arg)
+    elif cmd == "/ringkas":
+        if not arg and not rtext:
+            send(chat_id, "Format: /ringkas teksnya, atau reply pesan lalu /ringkas")
+        else:
+            typing(chat_id)
+            try:
+                send(chat_id, ask_ai(chat_id, "Ringkas teks berikut sangat singkat dalam Bahasa Indonesia:\n\n" + (arg or rtext)))
+            except Exception as e:
+                send(chat_id, f"Error AI: {e}")
+    elif cmd == "/terjemah":
+        if not arg and not rtext:
+            send(chat_id, "Format: /terjemah teksnya, atau reply pesan lalu /terjemah")
+        else:
+            typing(chat_id)
+            try:
+                send(chat_id, ask_ai(chat_id, "Terjemahkan teks berikut: bila Bahasa Indonesia ke Inggris, bila bahasa lain ke Bahasa Indonesia. Keluarkan hasil terjemahannya saja:\n\n" + (arg or rtext)))
+            except Exception as e:
+                send(chat_id, f"Error AI: {e}")
+    elif cmd == "/model":
+        send(chat_id, f"Model: {MODEL}")
+    elif cmd == "/models":
+        try:
+            req = urllib.request.Request("https://api.apmix.ai/v1/models",
+                                         headers={"Authorization": f"Bearer {APMIX_KEY}"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                data = json.load(r)
+            ids = [m.get("id", "?") for m in data.get("data", [])]
+            send(chat_id, "Model tersedia:\n" + "\n".join(ids[:60]))
+        except Exception as e:
+            send(chat_id, f"Error models: {e}")
+    elif cmd in ("/token", "/usage", "/kuota"):
+        try:
+            send(chat_id, usage_text())
+        except Exception as e:
+            send(chat_id, f"Error token: {e}")
+    elif cmd == "/ping":
+        send(chat_id, "Pong, bot hidup v4.")
+    elif cmd == "/id":
+        send(chat_id, f"ID Telegram kamu: {uid}\nID chat: {chat_id}")
+    elif cmd == "/status":
+        up = str(timedelta(seconds=int(time.time() - START)))
+        wita = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%d-%m-%Y %H:%M WITA")
+        try:
+            tok = usage_text()
+        except Exception as e:
+            tok = f"token: error {e}"
+        send(chat_id, f"Bot hidup v4\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
+    elif cmd.startswith("/"):
+        send(chat_id, "Perintah tidak dikenal.\n\n" + HELP)
+    else:
+        typing(chat_id)
+        full = f"(konteks pesan sebelumnya: {rtext})\n{text}" if rtext else text
+        try:
+            send(chat_id, ask_ai(chat_id, full))
+        except Exception as e:
+            send(chat_id, f"Error AI: {e}")
 
 def bot_loop():
     load_owner()
+    try:
+        tg("setMyCommands", {"commands": [
+            {"command": "help", "description": "Daftar perintah"},
+            {"command": "token", "description": "Sisa token Apmix"},
+            {"command": "gambar", "description": "Buat gambar AI gratis"},
+            {"command": "ringkas", "description": "Ringkas teks"},
+            {"command": "terjemah", "description": "Terjemahkan teks"},
+            {"command": "singkat", "description": "Mode hemat token"},
+            {"command": "detail", "description": "Mode jawaban lengkap"},
+            {"command": "status", "description": "Status bot"},
+            {"command": "reset", "description": "Hapus ingatan chat"},
+        ]}, timeout=20)
+    except Exception as e:
+        print("setMyCommands gagal", e, flush=True)
     offset = 0
     print("bot telegram ai mulai polling", flush=True)
     while True:
@@ -93,72 +314,17 @@ def bot_loop():
                 msg = upd.get("message") or {}
                 chat_id = (msg.get("chat") or {}).get("id")
                 uid = (msg.get("from") or {}).get("id")
-                text = (msg.get("text") or "").strip()
-                photo = msg.get("photo") or []
-                caption = (msg.get("caption") or "").strip()
-                if not chat_id or (not text and not photo):
+                if not chat_id or uid is None:
                     continue
                 STATE["last"] = datetime.now(timezone.utc).isoformat()
-                if photo and STATE["owner"] is not None and uid == STATE["owner"]:
-                    try:
-                        tg("sendChatAction", {"chat_id": chat_id, "action": "typing"}, timeout=10)
-                    except Exception:
-                        pass
-                    try:
-                        send(chat_id, ask_ai_image(chat_id, photo[-1]["file_id"], caption))
-                    except Exception as e:
-                        send(chat_id, f"Error AI gambar: {e}")
-                    continue
                 if STATE["owner"] is None:
                     save_owner(uid)
-                    send(chat_id, "Bot AI aktif. Kamu pemilik bot ini. Kirim pertanyaan apa saja, /reset untuk hapus ingatan chat.")
+                    send(chat_id, "Bot AI aktif. Kamu pemilik bot ini.\n\n" + HELP)
                     continue
                 if uid != STATE["owner"]:
                     send(chat_id, "Bot ini pribadi.")
                     continue
-                if text == "/start":
-                    send(chat_id, "Halo, kirim pertanyaan apa saja. /reset untuk hapus ingatan chat.")
-                elif text == "/reset":
-                    HIST.pop(chat_id, None)
-                    send(chat_id, "Ingatan chat dihapus.")
-                elif text in ("/help", "/menu"):
-                    send(chat_id, "Perintah:\n/start - mulai\n/help - daftar perintah\n/token - sisa token Apmix\n/model - model yang dipakai\n/models - daftar model tersedia\n/ping - cek bot hidup\n/reset - hapus ingatan chat\n\nKirim teks atau gambar, nanti dianalisa AI.")
-                elif text == "/model":
-                    send(chat_id, f"Model: {MODEL}")
-                elif text == "/ping":
-                    send(chat_id, "Pong, bot hidup v3.")
-                elif text in ("/token", "/usage", "/kuota"):
-                    try:
-                        req = urllib.request.Request("https://api.apmix.ai/v1/usage", headers={"Authorization": f"Bearer {APMIX_KEY}"})
-                        with urllib.request.urlopen(req, timeout=30) as r:
-                            u = json.load(r)
-                        lines = [f"Plan: {u.get('plan','?')}"]
-                        if u.get("allowance") is not None: lines.append(f"Kuota: {u['allowance']:,}")
-                        if u.get("used") is not None: lines.append(f"Terpakai: {u['used']:,}")
-                        if u.get("remaining") is not None: lines.append(f"Sisa token: {u['remaining']:,}")
-                        if u.get("topup_remaining") is not None: lines.append(f"Topup sisa: {u['topup_remaining']:,}")
-                        lines.append(f"Reset: {u.get('resets_at') or 'tidak ada'}")
-                        send(chat_id, "\n".join(lines))
-                    except Exception as e:
-                        send(chat_id, f"Error token: {e}")
-                elif text == "/models":
-                    try:
-                        req = urllib.request.Request("https://api.apmix.ai/v1/models", headers={"Authorization": f"Bearer {APMIX_KEY}"})
-                        with urllib.request.urlopen(req, timeout=30) as r:
-                            data = json.load(r)
-                        ids = [m.get("id", "?") for m in data.get("data", [])]
-                        send(chat_id, "Model tersedia:\n" + "\n".join(ids[:60]))
-                    except Exception as e:
-                        send(chat_id, f"Error models: {e}")
-                else:
-                    try:
-                        tg("sendChatAction", {"chat_id": chat_id, "action": "typing"}, timeout=10)
-                    except Exception:
-                        pass
-                    try:
-                        send(chat_id, ask_ai(chat_id, text))
-                    except Exception as e:
-                        send(chat_id, f"Error AI: {e}")
+                handle(chat_id, uid, msg)
         except Exception as e:
             print("poll error", e, flush=True)
             time.sleep(5)
@@ -166,7 +332,7 @@ def bot_loop():
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         missing = [n for n, v in [("TELEGRAM_BOT_TOKEN", TG_TOKEN), ("APMIX_API_KEY", APMIX_KEY)] if not v]
-        body = (f"bot telegram ai v3 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
+        body = (f"bot telegram ai v4 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
                 f"{datetime.now(timezone.utc).isoformat()}").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
