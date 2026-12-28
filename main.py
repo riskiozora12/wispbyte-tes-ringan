@@ -12,7 +12,7 @@ if os.path.exists(".env"):
 
 TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 APMIX_KEY = os.environ.get("APMIX_API_KEY", "")
-MODEL = os.environ.get("APMIX_MODEL", "hy4.1-flash-free")
+MODEL = os.environ.get("APMIX_MODEL", "tencent/hy4.1-flash-free")
 PORT = int(os.environ.get("PORT") or os.environ.get("SERVER_PORT") or 9736)
 STATE = {"ready": bool(TG_TOKEN and APMIX_KEY), "owner": None, "last": None}
 HIST = {}
@@ -84,6 +84,15 @@ def bot_loop():
                 elif text == "/reset":
                     HIST.pop(chat_id, None)
                     send(chat_id, "Ingatan chat dihapus.")
+                elif text == "/models":
+                    try:
+                        req = urllib.request.Request("https://api.apmix.ai/v1/models", headers={"Authorization": f"Bearer {APMIX_KEY}"})
+                        with urllib.request.urlopen(req, timeout=30) as r:
+                            data = json.load(r)
+                        ids = [m.get("id", "?") for m in data.get("data", [])]
+                        send(chat_id, "Model tersedia:\n" + "\n".join(ids[:60]))
+                    except Exception as e:
+                        send(chat_id, f"Error models: {e}")
                 else:
                     try:
                         tg("sendChatAction", {"chat_id": chat_id, "action": "typing"}, timeout=10)
