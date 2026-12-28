@@ -1,4 +1,4 @@
-import os, json, time, urllib.request, urllib.error, threading
+import os, json, time, urllib.request, urllib.error, threading, base64
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from datetime import datetime, timezone
 
@@ -56,6 +56,31 @@ def ask_ai(chat_id, text):
     hist.append({"role": "assistant", "content": ans})
     return ans
 
+
+def ask_ai_image(chat_id, file_id, caption):
+    info = tg("getFile", {"file_id": file_id}, timeout=20)
+    path = info["result"]["file_path"]
+    with urllib.request.urlopen(f"https://api.telegram.org/file/bot{TG_TOKEN}/{path}", timeout=60) as r:
+        img = r.read()
+    if len(img) > 10_000_000:
+        raise RuntimeError("gambar di atas 10 MB")
+    mime = "image/png" if path.lower().endswith(".png") else "image/jpeg"
+    b64 = base64.b64encode(img).decode()
+    prompt = caption or "Analisa gambar ini, jelaskan isinya dengan singkat dan jelas dalam Bahasa Indonesia."
+    msgs = [{"role": "system", "content": "Kamu asisten AI berbahasa Indonesia yang membantu, singkat, jelas, dan jujur bila tidak tahu."},
+            {"role": "user", "content": [{"type": "text", "text": prompt},
+                                          {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}]}]
+    req = urllib.request.Request(
+        "https://api.apmix.ai/v1/chat/completions",
+        data=json.dumps({"model": MODEL, "messages": msgs, "max_tokens": 2000}).encode(),
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {APMIX_KEY}"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            out = json.load(r)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"HTTP {e.code}: {e.read().decode('utf-8','ignore')[:300]}")
+    return out["choices"][0]["message"]["content"].strip()
+
 def bot_loop():
     load_owner()
     offset = 0
@@ -69,9 +94,21 @@ def bot_loop():
                 chat_id = (msg.get("chat") or {}).get("id")
                 uid = (msg.get("from") or {}).get("id")
                 text = (msg.get("text") or "").strip()
-                if not chat_id or not text:
+                photo = msg.get("photo") or []
+                caption = (msg.get("caption") or "").strip()
+                if not chat_id or (not text and not photo):
                     continue
                 STATE["last"] = datetime.now(timezone.utc).isoformat()
+                if photo and STATE["owner"] is not None and uid == STATE["owner"]:
+                    try:
+                        tg("sendChatAction", {"chat_id": chat_id, "action": "typing"}, timeout=10)
+                    except Exception:
+                        pass
+                    try:
+                        send(chat_id, ask_ai_image(chat_id, photo[-1]["file_id"], caption))
+                    except Exception as e:
+                        send(chat_id, f"Error AI gambar: {e}")
+                    continue
                 if STATE["owner"] is None:
                     save_owner(uid)
                     send(chat_id, "Bot AI aktif. Kamu pemilik bot ini. Kirim pertanyaan apa saja, /reset untuk hapus ingatan chat.")
