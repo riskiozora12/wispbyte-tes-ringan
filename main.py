@@ -27,6 +27,8 @@ HELP = ("Perintah:\n"
         "/help - daftar perintah\n"
         "/token - sisa token Apmix\n"
         "/gambar <deskripsi> - buat gambar AI gratis\n"
+        "/txt <isi> - kirim isi sebagai file txt\n"
+        "/txtai <perintah> - jawaban AI sebagai file txt\n"
         "/ringkas <teks> - ringkas teks\n"
         "/terjemah <teks> - terjemahkan (otomatis arahnya)\n"
         "/singkat - mode hemat token (default)\n"
@@ -141,6 +143,21 @@ def send_photo(chat_id, img, caption):
     with urllib.request.urlopen(req, timeout=60) as r:
         return json.load(r)
 
+
+def send_document(chat_id, filename, data, caption=""):
+    boundary = uuid.uuid4().hex
+    parts = []
+    for name, val in [("chat_id", str(chat_id)), ("caption", caption[:1000])]:
+        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{val}\r\n".encode())
+    parts.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"{filename}\"\r\n"
+                  "Content-Type: text/plain\r\n\r\n").encode() + data + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    req = urllib.request.Request(
+        f"https://api.telegram.org/bot{TG_TOKEN}/sendDocument", data=b"".join(parts),
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"}, method="POST")
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.load(r)
+
 def gen_image(chat_id, prompt):
     if not prompt:
         send(chat_id, "Format: /gambar deskripsi gambarnya")
@@ -219,6 +236,15 @@ def handle(chat_id, uid, msg):
     # konteks reply
     reply = msg.get("reply_to_message") or {}
     rtext = (reply.get("text") or reply.get("caption") or "").strip()
+    mtxt = re.match(r"(?i)^(buat|buatkan|bikin|kirim|kirimkan)\s+(file\s+)?(txt|teks)\s*(berisi|tentang|isinya)?\s*(.+)$", text)
+    if mtxt:
+        typing(chat_id)
+        try:
+            isi = ask_ai(chat_id, mtxt.group(5).strip())
+            send_document(chat_id, "zoara.txt", isi.encode(), "File txt dari Zoara")
+        except Exception as e:
+            send(chat_id, f"Error buat file txt: {e}")
+        return
     m = re.match(r"(?i)^(buat|buatkan|bikin|bikinkan|generate|gambar|lukis|draw)\s+(gambar|foto|ilustrasi|image)?\s*(.+)$", text)
     if m and (m.group(2) or m.group(1).lower() in ("gambar", "lukis", "draw")):
         gen_image(chat_id, m.group(3).strip())
@@ -241,6 +267,21 @@ def handle(chat_id, uid, msg):
         send(chat_id, "Mode detail aktif, jawaban lebih lengkap (token lebih boros).")
     elif cmd == "/gambar":
         gen_image(chat_id, arg)
+    elif cmd == "/txt":
+        if not arg and not rtext:
+            send(chat_id, "Format: /txt isi teksnya")
+        else:
+            send_document(chat_id, "zoara.txt", (arg or rtext).encode(), "File txt dari Zoara")
+    elif cmd == "/txtai":
+        if not arg:
+            send(chat_id, "Format: /txtai perintah buat AI")
+        else:
+            typing(chat_id)
+            try:
+                isi = ask_ai(chat_id, arg)
+                send_document(chat_id, "zoara.txt", isi.encode(), "File txt dari Zoara")
+            except Exception as e:
+                send(chat_id, f"Error buat file txt: {e}")
     elif cmd == "/ringkas":
         if not arg and not rtext:
             send(chat_id, "Format: /ringkas teksnya, atau reply pesan lalu /ringkas")
@@ -277,7 +318,7 @@ def handle(chat_id, uid, msg):
         except Exception as e:
             send(chat_id, f"Error token: {e}")
     elif cmd == "/ping":
-        send(chat_id, "Pong, bot hidup v6.")
+        send(chat_id, "Pong, bot hidup v7.")
     elif cmd == "/id":
         send(chat_id, f"ID Telegram kamu: {uid}\nID chat: {chat_id}")
     elif cmd == "/status":
@@ -287,7 +328,7 @@ def handle(chat_id, uid, msg):
             tok = usage_text()
         except Exception as e:
             tok = f"token: error {e}"
-        send(chat_id, f"Bot hidup v6\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
+        send(chat_id, f"Bot hidup v7\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
     elif cmd.startswith("/"):
         send(chat_id, "Perintah tidak dikenal.\n\n" + HELP)
     else:
@@ -342,7 +383,7 @@ def bot_loop():
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         missing = [n for n, v in [("TELEGRAM_BOT_TOKEN", TG_TOKEN), ("APMIX_API_KEY", APMIX_KEY)] if not v]
-        body = (f"bot telegram ai v6 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
+        body = (f"bot telegram ai v7 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
                 f"{datetime.now(timezone.utc).isoformat()}").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
