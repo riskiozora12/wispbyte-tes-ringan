@@ -38,6 +38,8 @@ HELP = ("Perintah:\n"
         "/models - daftar model tersedia\n"
         "/artikel <topik> - tulis artikel\n"
         "/riset <topik> - riset dari web + sumber\n"
+        "/github <kata kunci> - cari repo GitHub\n"
+        "/buka <url> - buka dan ringkas halaman web\n"
         "/lagu <tema> - buat lirik lagu + chord\n"
         "/status - status bot dan uptime\n"
         "/ping - cek bot hidup\n"
@@ -316,6 +318,26 @@ def web_riset(topik):
         sumber.append(f"Judul: {t}\nURL: {u}\nIsi: {isi}")
     return items, "\n\n".join(sumber)
 
+
+def github_cari(q):
+    url="https://api.github.com/search/repositories?q="+urllib.parse.quote(q)+"&sort=stars&order=desc&per_page=8"
+    req=urllib.request.Request(url,headers={"User-Agent":"zoara-bot","Accept":"application/vnd.github+json"})
+    with urllib.request.urlopen(req,timeout=30) as r:
+        d=json.load(r)
+    lines=[f"Hasil GitHub untuk: {q}"]
+    for it in d.get("items",[]):
+        lines.append(f"\n{it['full_name']} ★{it.get('stargazers_count',0)}"
+                     f"\n{it.get('description') or '-'}"
+                     f"\n{it['html_url']}")
+    return "\n".join(lines) if len(lines)>1 else "Tidak ketemu repo untuk: "+q
+
+def buka_url(u):
+    if not u.startswith("http"): u="https://"+u
+    req=urllib.request.Request(u,headers={"User-Agent":"Mozilla/5.0"})
+    page=urllib.request.urlopen(req,timeout=30).read(600000).decode("utf-8","ignore")
+    page=re.sub(r"(?is)<(script|style|nav|footer|header).*?</\1>"," ",page)
+    return htmlmod.unescape(re.sub(r"\s+"," ",re.sub("<[^>]+>"," ",page))).strip()[:8000]
+
 def gen_image(chat_id, prompt):
     if not prompt:
         send(chat_id, "Format: /gambar deskripsi gambarnya")
@@ -397,6 +419,15 @@ def handle(chat_id, uid, msg):
     # konteks reply
     reply = msg.get("reply_to_message") or {}
     rtext = (reply.get("text") or reply.get("caption") or "").strip()
+    mgh = re.match(r"(?i)^(?:cari|carikan|search)\s+(?:di\s+)?github\s+(.+)$", text)
+    if mgh:
+        typing(chat_id)
+        try: send(chat_id, github_cari(mgh.group(1).strip()))
+        except Exception as e: send(chat_id, f"Error GitHub: {e}")
+        return
+    mnet = re.match(r"(?i)^(?:cari|carikan|search|riset)\s+(?:di\s+)?(?:internet|web|google)\s+(.+)$", text)
+    if mnet:
+        text = "/riset " + mnet.group(1).strip()
     mtxt = re.match(r"(?i)^(buat|buatkan|bikin|kirim|kirimkan)\s+(file\s+)?(txt|teks|pdf|csv|md|markdown|json|html|docx|word|xlsx|excel)\s*(berisi|tentang|isinya)?\s*(.+)$", text)
     if mtxt:
         typing(chat_id)
@@ -488,6 +519,20 @@ def handle(chat_id, uid, msg):
                     send(chat_id, ans)
             except Exception as e:
                 send(chat_id, f"Error riset: {e}")
+    elif cmd == "/github":
+        if not arg: send(chat_id, "Format: /github kata kunci")
+        else:
+            typing(chat_id)
+            try: send(chat_id, github_cari(arg))
+            except Exception as e: send(chat_id, f"Error GitHub: {e}")
+    elif cmd in ("/buka", "/url"):
+        if not arg: send(chat_id, "Format: /buka https://contoh.com")
+        else:
+            typing(chat_id)
+            try:
+                isi=buka_url(arg.split()[0])
+                send(chat_id, ask_ai(chat_id, "Ringkas isi halaman web berikut dalam Bahasa Indonesia, sebutkan poin pentingnya:\n\n"+isi))
+            except Exception as e: send(chat_id, f"Error buka URL: {e}")
     elif cmd == "/ringkas":
         if not arg and not rtext:
             send(chat_id, "Format: /ringkas teksnya, atau reply pesan lalu /ringkas")
@@ -524,7 +569,7 @@ def handle(chat_id, uid, msg):
         except Exception as e:
             send(chat_id, f"Error token: {e}")
     elif cmd == "/ping":
-        send(chat_id, "Pong, bot hidup v9.")
+        send(chat_id, "Pong, bot hidup v10.")
     elif cmd == "/id":
         send(chat_id, f"ID Telegram kamu: {uid}\nID chat: {chat_id}")
     elif cmd == "/status":
@@ -534,7 +579,7 @@ def handle(chat_id, uid, msg):
             tok = usage_text()
         except Exception as e:
             tok = f"token: error {e}"
-        send(chat_id, f"Bot hidup v9\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
+        send(chat_id, f"Bot hidup v10\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
     elif cmd.startswith("/"):
         send(chat_id, "Perintah tidak dikenal.\n\n" + HELP)
     else:
@@ -589,7 +634,7 @@ def bot_loop():
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         missing = [n for n, v in [("TELEGRAM_BOT_TOKEN", TG_TOKEN), ("APMIX_API_KEY", APMIX_KEY)] if not v]
-        body = (f"bot telegram ai v9 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
+        body = (f"bot telegram ai v10 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
                 f"{datetime.now(timezone.utc).isoformat()}").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
