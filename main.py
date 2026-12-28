@@ -36,6 +36,9 @@ HELP = ("Perintah:\n"
         "/detail - mode jawaban lengkap\n"
         "/model - model yang dipakai\n"
         "/models - daftar model tersedia\n"
+        "/artikel <topik> - tulis artikel\n"
+        "/riset <topik> - riset dari web + sumber\n"
+        "/lagu <tema> - buat lirik lagu + chord\n"
         "/status - status bot dan uptime\n"
         "/ping - cek bot hidup\n"
         "/id - id Telegram kamu\n"
@@ -282,6 +285,37 @@ def kirim_file_ai(chat_id, ext, perintah):
     else: data=isi.encode()
     send_document(chat_id,nama,data,f"File {ext} dari Zoara",ctype)
 
+
+def web_riset(topik):
+    q=urllib.parse.quote(topik)
+    req=urllib.request.Request(f"https://www.bing.com/search?q={q}&count=8",
+        headers={"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"})
+    data=urllib.request.urlopen(req,timeout=30).read().decode("utf-8","ignore")
+    items=[]
+    for u,t in re.findall(r'<h2[^>]*><a[^>]+href="([^"]+)"[^>]*>(.*?)</a>',data):
+        u=htmlmod.unescape(u); t=htmlmod.unescape(re.sub("<[^>]+>","",t)).strip()
+        m=re.search(r"[?&]u=a1([A-Za-z0-9_-]+)",u)
+        if m:
+            try:
+                raw=m.group(1).replace("-","+").replace("_","/")
+                u=base64.b64decode(raw+"="*(-len(raw)%4)).decode("utf-8","ignore")
+            except Exception: pass
+        if u.startswith("http") and "bing.com" not in u:
+            items.append((t,u))
+        if len(items)>=5: break
+    sumber=[]
+    for t,u in items[:3]:
+        isi=""
+        try:
+            r2=urllib.request.Request(u,headers={"User-Agent":"Mozilla/5.0"})
+            page=urllib.request.urlopen(r2,timeout=20).read(400000).decode("utf-8","ignore")
+            page=re.sub(r"(?is)<(script|style|nav|footer|header).*?</\1>"," ",page)
+            isi=htmlmod.unescape(re.sub(r"\s+"," ",re.sub("<[^>]+>"," ",page))).strip()[:3000]
+        except Exception:
+            pass
+        sumber.append(f"Judul: {t}\nURL: {u}\nIsi: {isi}")
+    return items, "\n\n".join(sumber)
+
 def gen_image(chat_id, prompt):
     if not prompt:
         send(chat_id, "Format: /gambar deskripsi gambarnya")
@@ -324,6 +358,9 @@ def handle(chat_id, uid, msg):
     photo = msg.get("photo") or []
     doc = msg.get("document") or {}
     caption = (msg.get("caption") or "").strip()
+    if photo and re.match(r"(?i)^(edit|ubah|jadikan|ganti)\b", caption):
+        send(chat_id, "Edit foto pakai AI belum bisa: model edit gambar Pollinations butuh API key berbayar. Foto ini bisa kuanalisa, atau buat gambar baru pakai /gambar.")
+        return
     if photo:
         typing(chat_id)
         try:
@@ -415,6 +452,42 @@ def handle(chat_id, uid, msg):
                 kirim_file_ai(chat_id, ext, arg or rtext)
             except Exception as e:
                 send(chat_id, f"Error buat file {ext}: {e}")
+    elif cmd in ("/artikel", "/lagu"):
+        if not arg:
+            send(chat_id, f"Format: {cmd} topiknya")
+        else:
+            typing(chat_id)
+            old=MODE.get(chat_id); MODE[chat_id]="detail"
+            try:
+                if cmd=="/artikel":
+                    prompt=f"Tulis artikel Bahasa Indonesia yang rapi dan lengkap tentang: {arg}. Pakai judul, subjudul, dan penutup."
+                else:
+                    prompt=f"Buatkan lirik lagu Bahasa Indonesia tentang: {arg}. Sertakan judul, bait, reff, dan saran chord sederhana. Catatan: ini lirik saja, bukan audio."
+                send(chat_id, ask_ai(chat_id, prompt))
+            except Exception as e:
+                send(chat_id, f"Error AI: {e}")
+            finally:
+                if old: MODE[chat_id]=old
+                else: MODE.pop(chat_id,None)
+    elif cmd in ("/riset", "/research", "/cari"):
+        if not arg:
+            send(chat_id, "Format: /riset topiknya")
+        else:
+            typing(chat_id)
+            try:
+                items, konteks = web_riset(arg)
+                if not items:
+                    send(chat_id, "Tidak ketemu hasil web untuk topik itu.")
+                else:
+                    old=MODE.get(chat_id); MODE[chat_id]="detail"
+                    try:
+                        ans=ask_ai(chat_id, "Riset topik berikut dari sumber web di bawah. Jawab Bahasa Indonesia, sebutkan fakta pentingnya, dan cantumkan URL sumbernya. Jangan mengarang di luar sumber.\n\nTopik: "+arg+"\n\n"+konteks)
+                    finally:
+                        if old: MODE[chat_id]=old
+                        else: MODE.pop(chat_id,None)
+                    send(chat_id, ans)
+            except Exception as e:
+                send(chat_id, f"Error riset: {e}")
     elif cmd == "/ringkas":
         if not arg and not rtext:
             send(chat_id, "Format: /ringkas teksnya, atau reply pesan lalu /ringkas")
@@ -451,7 +524,7 @@ def handle(chat_id, uid, msg):
         except Exception as e:
             send(chat_id, f"Error token: {e}")
     elif cmd == "/ping":
-        send(chat_id, "Pong, bot hidup v8.")
+        send(chat_id, "Pong, bot hidup v9.")
     elif cmd == "/id":
         send(chat_id, f"ID Telegram kamu: {uid}\nID chat: {chat_id}")
     elif cmd == "/status":
@@ -461,7 +534,7 @@ def handle(chat_id, uid, msg):
             tok = usage_text()
         except Exception as e:
             tok = f"token: error {e}"
-        send(chat_id, f"Bot hidup v8\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
+        send(chat_id, f"Bot hidup v9\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
     elif cmd.startswith("/"):
         send(chat_id, "Perintah tidak dikenal.\n\n" + HELP)
     else:
@@ -516,7 +589,7 @@ def bot_loop():
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         missing = [n for n, v in [("TELEGRAM_BOT_TOKEN", TG_TOKEN), ("APMIX_API_KEY", APMIX_KEY)] if not v]
-        body = (f"bot telegram ai v8 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
+        body = (f"bot telegram ai v9 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
                 f"{datetime.now(timezone.utc).isoformat()}").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
