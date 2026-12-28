@@ -1,4 +1,4 @@
-import os, json, time, urllib.request, urllib.error, urllib.parse, threading, base64, uuid
+import os, json, time, re, urllib.request, urllib.error, urllib.parse, threading, base64, uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from datetime import datetime, timezone, timedelta
 
@@ -219,6 +219,10 @@ def handle(chat_id, uid, msg):
     # konteks reply
     reply = msg.get("reply_to_message") or {}
     rtext = (reply.get("text") or reply.get("caption") or "").strip()
+    m = re.match(r"(?i)^(buat|buatkan|bikin|bikinkan|generate|gambar|lukis|draw)\s+(gambar|foto|ilustrasi|image)?\s*(.+)$", text)
+    if m and (m.group(2) or m.group(1).lower() in ("gambar", "lukis", "draw")):
+        gen_image(chat_id, m.group(3).strip())
+        return
     cmd, _, arg = text.partition(" ")
     cmd = cmd.lower().split("@")[0]
     arg = arg.strip()
@@ -273,7 +277,7 @@ def handle(chat_id, uid, msg):
         except Exception as e:
             send(chat_id, f"Error token: {e}")
     elif cmd == "/ping":
-        send(chat_id, "Pong, bot hidup v5.")
+        send(chat_id, "Pong, bot hidup v6.")
     elif cmd == "/id":
         send(chat_id, f"ID Telegram kamu: {uid}\nID chat: {chat_id}")
     elif cmd == "/status":
@@ -283,7 +287,7 @@ def handle(chat_id, uid, msg):
             tok = usage_text()
         except Exception as e:
             tok = f"token: error {e}"
-        send(chat_id, f"Bot hidup v5\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
+        send(chat_id, f"Bot hidup v6\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
     elif cmd.startswith("/"):
         send(chat_id, "Perintah tidak dikenal.\n\n" + HELP)
     else:
@@ -338,7 +342,7 @@ def bot_loop():
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         missing = [n for n, v in [("TELEGRAM_BOT_TOKEN", TG_TOKEN), ("APMIX_API_KEY", APMIX_KEY)] if not v]
-        body = (f"bot telegram ai v5 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
+        body = (f"bot telegram ai v6 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
                 f"{datetime.now(timezone.utc).isoformat()}").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
