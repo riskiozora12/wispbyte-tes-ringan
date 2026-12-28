@@ -37,6 +37,7 @@ HELP = ("Perintah:\n"
         "/model - model yang dipakai\n"
         "/models - daftar model tersedia\n"
         "/artikel <topik> - tulis artikel\n"
+        "/agent <tugas> - agen AI pakai alat: web, GitHub, file, gambar\n"
         "/riset <topik> - riset dari web + sumber\n"
         "/github <kata kunci> - cari repo GitHub\n"
         "/buka <url> - buka dan ringkas halaman web\n"
@@ -338,6 +339,74 @@ def buka_url(u):
     page=re.sub(r"(?is)<(script|style|nav|footer|header).*?</\1>"," ",page)
     return htmlmod.unescape(re.sub(r"\s+"," ",re.sub("<[^>]+>"," ",page))).strip()[:8000]
 
+
+AGENT_SYS = """Kamu agen AI. Selesaikan tugas user memakai alat yang tersedia, langkah demi langkah.
+Alat:
+- web_search {"query": "..."} cari di internet, hasil berisi judul, URL, dan isi 3 sumber teratas
+- buka_url {"url": "..."} buka halaman web, hasil teks halamannya
+- github {"query": "..."} cari repo GitHub
+- hitung {"expr": "2+3*4"} hitung matematika
+- buat_file {"ext": "txt|pdf|docx|xlsx|csv|md|json|html", "isi": "isi lengkap file"} kirim file ke user
+- buat_gambar {"prompt": "..."} buat dan kirim gambar
+Balas HANYA satu JSON per langkah, tanpa teks lain:
+{"tool": "nama_alat", "args": {...}}
+atau bila selesai:
+{"final": "jawaban akhir Bahasa Indonesia, cantumkan URL sumber bila pakai web"}
+Maksimal 5 langkah alat. Hemat: jangan ulangi alat yang sama dengan argumen sama."""
+
+def agent_tool(chat_id, name, args):
+    if name == "web_search":
+        items, konteks = web_riset(str(args.get("query", "")))
+        return konteks[:6000] or "Tidak ada hasil."
+    if name == "buka_url":
+        return buka_url(str(args.get("url", "")))[:6000]
+    if name == "github":
+        return github_cari(str(args.get("query", "")))[:4000]
+    if name == "hitung":
+        expr = str(args.get("expr", ""))
+        if not re.fullmatch(r"[0-9+\-*/(). %]+", expr):
+            return "Ekspresi tidak diizinkan."
+        return str(eval(expr, {"__builtins__": {}}, {}))
+    if name == "buat_file":
+        ext = str(args.get("ext", "txt")).lower()
+        if ext not in FILE_TYPES: ext = "txt"
+        isi = str(args.get("isi", ""))
+        nama, ctype = FILE_TYPES[ext]
+        if ext == "pdf": data = make_pdf(isi)
+        elif ext == "docx": data = make_docx(isi)
+        elif ext == "xlsx": data = make_xlsx(isi)
+        else: data = isi.encode()
+        send_document(chat_id, nama, data, f"File {ext} dari agen Zoara", ctype)
+        return f"File {nama} sudah dikirim ke user."
+    if name == "buat_gambar":
+        gen_image(chat_id, str(args.get("prompt", "")))
+        return "Gambar sudah dibuat dan dikirim ke user."
+    return f"Alat tidak dikenal: {name}"
+
+def run_agent(chat_id, tugas):
+    msgs = [{"role": "system", "content": AGENT_SYS},
+            {"role": "user", "content": tugas}]
+    for step in range(6):
+        raw = apmix_chat(msgs, 1200)
+        m = re.search(r"\{.*\}", raw, re.S)
+        try:
+            obj = json.loads(m.group(0)) if m else {}
+        except Exception:
+            obj = {}
+        if "final" in obj:
+            return str(obj["final"])
+        if "tool" in obj:
+            name = str(obj["tool"]); args = obj.get("args") or {}
+            try:
+                hasil = agent_tool(chat_id, name, args)
+            except Exception as e:
+                hasil = f"Error alat {name}: {e}"
+            msgs.append({"role": "assistant", "content": raw})
+            msgs.append({"role": "user", "content": f"Hasil alat {name}:\n{hasil}\n\nLanjut langkah berikutnya atau final."})
+            continue
+        return raw
+    return "Agen berhenti: langkah maksimal tercapai. Coba tugas yang lebih spesifik."
+
 def gen_image(chat_id, prompt):
     if not prompt:
         send(chat_id, "Format: /gambar deskripsi gambarnya")
@@ -533,6 +602,12 @@ def handle(chat_id, uid, msg):
                 isi=buka_url(arg.split()[0])
                 send(chat_id, ask_ai(chat_id, "Ringkas isi halaman web berikut dalam Bahasa Indonesia, sebutkan poin pentingnya:\n\n"+isi))
             except Exception as e: send(chat_id, f"Error buka URL: {e}")
+    elif cmd in ("/agent", "/agen"):
+        if not arg: send(chat_id, "Format: /agent tugasnya, contoh: /agent cari di github bot telegram lalu buat file txt daftarnya")
+        else:
+            typing(chat_id)
+            try: send(chat_id, run_agent(chat_id, arg))
+            except Exception as e: send(chat_id, f"Error agen: {e}")
     elif cmd == "/ringkas":
         if not arg and not rtext:
             send(chat_id, "Format: /ringkas teksnya, atau reply pesan lalu /ringkas")
@@ -569,7 +644,7 @@ def handle(chat_id, uid, msg):
         except Exception as e:
             send(chat_id, f"Error token: {e}")
     elif cmd == "/ping":
-        send(chat_id, "Pong, bot hidup v10.")
+        send(chat_id, "Pong, bot hidup v11.")
     elif cmd == "/id":
         send(chat_id, f"ID Telegram kamu: {uid}\nID chat: {chat_id}")
     elif cmd == "/status":
@@ -579,7 +654,7 @@ def handle(chat_id, uid, msg):
             tok = usage_text()
         except Exception as e:
             tok = f"token: error {e}"
-        send(chat_id, f"Bot hidup v10\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
+        send(chat_id, f"Bot hidup v11\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
     elif cmd.startswith("/"):
         send(chat_id, "Perintah tidak dikenal.\n\n" + HELP)
     else:
@@ -634,7 +709,7 @@ def bot_loop():
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         missing = [n for n, v in [("TELEGRAM_BOT_TOKEN", TG_TOKEN), ("APMIX_API_KEY", APMIX_KEY)] if not v]
-        body = (f"bot telegram ai v10 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
+        body = (f"bot telegram ai v11 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
                 f"{datetime.now(timezone.utc).isoformat()}").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
