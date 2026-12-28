@@ -126,7 +126,7 @@ def bot_loop():
                 elif text == "/model":
                     send(chat_id, f"Model: {MODEL}")
                 elif text == "/ping":
-                    send(chat_id, "Pong, bot hidup.")
+                    send(chat_id, "Pong, bot hidup v3.")
                 elif text in ("/token", "/usage", "/kuota"):
                     try:
                         req = urllib.request.Request("https://api.apmix.ai/v1/usage", headers={"Authorization": f"Bearer {APMIX_KEY}"})
@@ -166,7 +166,7 @@ def bot_loop():
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         missing = [n for n, v in [("TELEGRAM_BOT_TOKEN", TG_TOKEN), ("APMIX_API_KEY", APMIX_KEY)] if not v]
-        body = (f"bot telegram ai {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
+        body = (f"bot telegram ai v3 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
                 f"{datetime.now(timezone.utc).isoformat()}").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
