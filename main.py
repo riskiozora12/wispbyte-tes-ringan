@@ -42,10 +42,10 @@ def send(chat_id, text):
 def ask_ai(chat_id, text):
     hist = HIST.setdefault(chat_id, [])
     hist.append({"role": "user", "content": text})
-    msgs = [{"role": "system", "content": "Kamu asisten AI berbahasa Indonesia yang membantu, singkat, jelas, dan jujur bila tidak tahu."}] + hist[-12:]
+    msgs = [{"role": "system", "content": "Kamu asisten AI berbahasa Indonesia. Hemat token: jawab sangat singkat, langsung ke inti, maksimal 3 kalimat kecuali user minta detail. Jangan ulangi pertanyaan, jangan basa-basi. Jujur bila tidak tahu."}] + hist[-6:]
     req = urllib.request.Request(
         "https://api.apmix.ai/v1/chat/completions",
-        data=json.dumps({"model": MODEL, "messages": msgs, "max_tokens": 2000}).encode(),
+        data=json.dumps({"model": MODEL, "messages": msgs, "max_tokens": 700}).encode(),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {APMIX_KEY}"}, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
@@ -67,12 +67,12 @@ def ask_ai_image(chat_id, file_id, caption):
     mime = "image/png" if path.lower().endswith(".png") else "image/jpeg"
     b64 = base64.b64encode(img).decode()
     prompt = caption or "Analisa gambar ini, jelaskan isinya dengan singkat dan jelas dalam Bahasa Indonesia."
-    msgs = [{"role": "system", "content": "Kamu asisten AI berbahasa Indonesia yang membantu, singkat, jelas, dan jujur bila tidak tahu."},
+    msgs = [{"role": "system", "content": "Kamu asisten AI berbahasa Indonesia. Hemat token: jawab sangat singkat, langsung ke inti, maksimal 3 kalimat kecuali user minta detail. Jangan ulangi pertanyaan, jangan basa-basi. Jujur bila tidak tahu."},
             {"role": "user", "content": [{"type": "text", "text": prompt},
                                           {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}]}]
     req = urllib.request.Request(
         "https://api.apmix.ai/v1/chat/completions",
-        data=json.dumps({"model": MODEL, "messages": msgs, "max_tokens": 2000}).encode(),
+        data=json.dumps({"model": MODEL, "messages": msgs, "max_tokens": 700}).encode(),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {APMIX_KEY}"}, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
