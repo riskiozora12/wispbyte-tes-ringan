@@ -47,8 +47,11 @@ def ask_ai(chat_id, text):
         "https://api.apmix.ai/v1/chat/completions",
         data=json.dumps({"model": MODEL, "messages": msgs, "max_tokens": 2000}).encode(),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {APMIX_KEY}"}, method="POST")
-    with urllib.request.urlopen(req, timeout=120) as r:
-        out = json.load(r)
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            out = json.load(r)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"HTTP {e.code}: {e.read().decode('utf-8','ignore')[:300]}")
     ans = out["choices"][0]["message"]["content"].strip()
     hist.append({"role": "assistant", "content": ans})
     return ans
