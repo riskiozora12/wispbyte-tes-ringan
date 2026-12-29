@@ -38,6 +38,7 @@ HELP = ("Perintah:\n"
         "/models - daftar model tersedia\n"
         "/artikel <topik> - tulis artikel\n"
         "/agent <tugas> - agen AI pakai alat: web, GitHub, file, gambar\n"
+        "/gratis [kategori] - cari semua gratisan internet terbaru\n"
         "/riset <topik> - riset dari web + sumber\n"
         "/github <kata kunci> - cari repo GitHub\n"
         "/buka <url> - buka dan ringkas halaman web\n"
@@ -613,6 +614,18 @@ def handle(chat_id, uid, msg):
                 isi=buka_url(arg.split()[0])
                 send(chat_id, ask_ai(chat_id, "Ringkas isi halaman web berikut dalam Bahasa Indonesia, sebutkan poin pentingnya:\n\n"+isi))
             except Exception as e: send(chat_id, f"Error buka URL: {e}")
+    elif cmd in ("/gratis", "/gratisan", "/promo"):
+        typing(chat_id)
+        fokus = f" Fokus khusus: {arg}." if arg else ""
+        tugas = ("Cari hal-hal GRATIS terbaru di internet mencakup SEMUA kategori: kredit/token AI gratis, "
+                 "VPS/server/hosting gratis, domain gratis, VPN gratis, storage gratis, API gratis, "
+                 "software/game gratis, kursus/ebook gratis, airdrop, dan promo/kupon gratis. "
+                 "Cari beberapa kali dengan kata kunci berbeda per kategori, buka sumber resminya untuk verifikasi, "
+                 "buang yang sudah kedaluwarsa atau butuh kartu kredit. "
+                 "Lalu buat file txt berisi daftar per kategori: nama, yang didapat, syarat, batas waktu, link resmi. "
+                 "Jangan mengarang, hanya yang terbukti dari sumber." + fokus)
+        try: send(chat_id, run_agent(chat_id, tugas))
+        except Exception as e: send(chat_id, f"Error gratisan: {e}")
     elif cmd in ("/agent", "/agen"):
         if not arg: send(chat_id, "Format: /agent tugasnya, contoh: /agent cari di github bot telegram lalu buat file txt daftarnya")
         else:
@@ -720,7 +733,7 @@ def bot_loop():
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         missing = [n for n, v in [("TELEGRAM_BOT_TOKEN", TG_TOKEN), ("APMIX_API_KEY", APMIX_KEY)] if not v]
-        body = (f"bot telegram ai v12 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
+        body = (f"bot telegram ai v13 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
                 f"{datetime.now(timezone.utc).isoformat()}").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
