@@ -387,7 +387,7 @@ def agent_tool(chat_id, name, args):
 def run_agent(chat_id, tugas):
     msgs = [{"role": "system", "content": AGENT_SYS},
             {"role": "user", "content": tugas}]
-    for step in range(6):
+    for step in range(10):
         raw = apmix_chat(msgs, 2500)
         m = re.search(r"\{.*\}", raw, re.S)
         try:
@@ -405,6 +405,18 @@ def run_agent(chat_id, tugas):
             except Exception:
                 isi = isi.replace("\\n", "\n").replace('\\"', '"')
             return isi
+        if "tool" not in obj:
+            mt = re.search(r'"tool"\s*:\s*"(\w+)"', raw)
+            if mt:
+                args = {}
+                for k in ("query", "url", "ekspresi", "prompt", "ext"):
+                    mk = re.search(r'"' + k + r'"\s*:\s*"([^"]*)"', raw)
+                    if mk: args[k] = mk.group(1)
+                mi = re.search(r'"isi"\s*:\s*"(.*)', raw, re.S)
+                if mi:
+                    isi = re.sub(r'"\s*\}\s*\}\s*$', '', mi.group(1))
+                    args["isi"] = isi.replace("\\n", "\n").replace('\\"', '"')
+                obj = {"tool": mt.group(1), "args": args}
         if "tool" in obj:
             name = str(obj["tool"]); args = obj.get("args") or {}
             try:
@@ -414,7 +426,7 @@ def run_agent(chat_id, tugas):
             msgs.append({"role": "assistant", "content": raw})
             msgs.append({"role": "user", "content": f"Hasil alat {name}:\n{hasil}\n\nLanjut langkah berikutnya atau final."})
             continue
-        return raw
+        return "Agen bingung format. Coba ulangi tugasnya lebih spesifik."
     return "Agen berhenti: langkah maksimal tercapai. Coba tugas yang lebih spesifik."
 
 def gen_image(chat_id, prompt):
@@ -620,7 +632,7 @@ def handle(chat_id, uid, msg):
         tugas = ("Cari hal-hal GRATIS terbaru di internet mencakup SEMUA kategori: kredit/token AI gratis, "
                  "VPS/server/hosting gratis, domain gratis, VPN gratis, storage gratis, API gratis, "
                  "software/game gratis, kursus/ebook gratis, airdrop, dan promo/kupon gratis. "
-                 "Cari beberapa kali dengan kata kunci berbeda per kategori, buka sumber resminya untuk verifikasi, "
+                 "Cari SATU kategori per pencarian dengan query Inggris spesifik, contoh: free AI API credits 2026, free VPS no credit card, free domain, free VPN, free cloud storage, free API no signup, free games this week, free online courses certificate, crypto airdrop free. Buka sumber resminya untuk verifikasi, "
                  "buang yang sudah kedaluwarsa atau butuh kartu kredit. "
                  "Lalu buat file txt berisi daftar per kategori: nama, yang didapat, syarat, batas waktu, link resmi. "
                  "Jangan mengarang, hanya yang terbukti dari sumber." + fokus)
@@ -733,7 +745,7 @@ def bot_loop():
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         missing = [n for n, v in [("TELEGRAM_BOT_TOKEN", TG_TOKEN), ("APMIX_API_KEY", APMIX_KEY)] if not v]
-        body = (f"bot telegram ai v13 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
+        body = (f"bot telegram ai v14 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
                 f"{datetime.now(timezone.utc).isoformat()}").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
