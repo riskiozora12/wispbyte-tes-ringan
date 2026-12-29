@@ -387,14 +387,23 @@ def run_agent(chat_id, tugas):
     msgs = [{"role": "system", "content": AGENT_SYS},
             {"role": "user", "content": tugas}]
     for step in range(6):
-        raw = apmix_chat(msgs, 1200)
+        raw = apmix_chat(msgs, 2500)
         m = re.search(r"\{.*\}", raw, re.S)
         try:
             obj = json.loads(m.group(0)) if m else {}
         except Exception:
             obj = {}
         if "final" in obj:
-            return str(obj["final"])
+            return str(obj["final"]).replace("\\n", "\n")
+        mf = re.search(r'"final"\s*:\s*"(.*)', raw, re.S)
+        if mf:
+            isi = mf.group(1)
+            isi = re.sub(r'"\}?\s*$', '', isi)
+            try:
+                isi = json.loads('"' + isi.replace('"', '\\"') + '"')
+            except Exception:
+                isi = isi.replace("\\n", "\n").replace('\\"', '"')
+            return isi
         if "tool" in obj:
             name = str(obj["tool"]); args = obj.get("args") or {}
             try:
@@ -488,7 +497,9 @@ def handle(chat_id, uid, msg):
     # konteks reply
     reply = msg.get("reply_to_message") or {}
     rtext = (reply.get("text") or reply.get("caption") or "").strip()
-    mgh = re.match(r"(?i)^(?:cari|carikan|search)\s+(?:di\s+)?github\s+(.+)$", text)
+    mgh = re.match(r"(?i)^(?:cari|carikan|search)\b.*?\bgithub\b\s*(?:atau\s+manapun\s+)?(?:repo\s+)?(.+)$", text)
+    if not mgh:
+        mgh = re.match(r"(?i)^(?:cari|carikan|search)\s+(?:repo\s+)?(.+?)\s+di\s+github\b.*$", text)
     if mgh:
         typing(chat_id)
         try: send(chat_id, github_cari(mgh.group(1).strip()))
