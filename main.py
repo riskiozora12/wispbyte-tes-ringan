@@ -21,7 +21,8 @@ MODE = {}  # chat_id -> "singkat" | "detail"
 FORMAT_TELEGRAM = (" Format Telegram teks polos: TANPA markdown, tanpa **tebal**, tanpa # heading, "
                    "tanpa tabel, tanpa code fence. Daftar pakai nomor sederhana 1. 2. 3. "
                    "Kalimat harus utuh sampai selesai, jangan berhenti di tengah kalimat. "
-                   "Jawab inti dulu, baru penjelasan singkat bila perlu.")
+                   "Jawab inti dulu, baru penjelasan singkat bila perlu. JANGAN kirim kode mentah, JSON mentah, "
+                   "atau salinan isi halaman, kecuali user memang minta kode. Ringkas hasilnya dengan kata sendiri.")
 SYS_SINGKAT = ("Kamu asisten AI berbahasa Indonesia. Hemat token: jawab sangat singkat, langsung ke inti, "
                "maksimal 3 kalimat kecuali user minta detail. Jangan ulangi pertanyaan, jangan basa-basi. "
                "Jujur bila tidak tahu. Bot ini BISA browsing: chat berisi link, github/repo, atau kata "
@@ -81,6 +82,11 @@ def tg(method, payload=None, timeout=35):
 def rapikan(text):
     """Markdown model -> teks polos Telegram yang jelas dibaca."""
     t = str(text or "").replace("\\n", "\n").strip()
+    mfin = re.search(r'"final"\s*:\s*"(.*)', t, re.S)
+    if t.startswith("{") and mfin:
+        t = re.sub(r'"\}?\s*$', "", mfin.group(1)).replace('\\"', '"')
+    elif t.startswith("{") and '"tool"' in t:
+        return "Agen bingung format. Coba ulangi tugasnya lebih spesifik."
     t = re.sub(r"```[a-zA-Z0-9_-]*\n?", "", t)                 # code fence
     t = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"\1 \2", t)  # link markdown
     t = re.sub(r"\*\*(.+?)\*\*", r"\1", t, flags=re.S)        # **tebal**
@@ -94,6 +100,40 @@ def rapikan(text):
     t = t.replace("`", "")
     t = re.sub(r"\n{3,}", "\n\n", t)
     return t.strip() or "(kosong)"
+
+def looks_raw(text):
+    """True bila teks itu kode/JSON/HTML mentah panjang, bukan jawaban jelas."""
+    t = str(text or "").strip()
+    if len(t) < 400:
+        return bool(re.match(r'^\{\s*"(final|tool|args)"', t))
+    if re.match(r'^\{\s*"(final|tool|args)"', t):
+        return True
+    if t.startswith("```") and len(t) > 800:
+        return True
+    baris = [b for b in t.splitlines() if b.strip()]
+    if not baris:
+        return False
+    kode = sum(1 for b in baris if re.match(
+        r'\s*(def |class |import |from |function |const |let |var |public |private |#include|</?[a-z]+[ >]|\{|\}|;)', b)
+        or b.rstrip().endswith(("{", "}", ";")))
+    simbol = sum(t.count(c) for c in "{}();<>=") / max(len(t), 1)
+    return kode / len(baris) > 0.35 or simbol > 0.06
+
+def jelaskan_ulang(text):
+    """Kode/JSON mentah dari model ditulis ulang jadi jawaban jelas; gagal = potong rapi."""
+    try:
+        ans = apmix_chat([
+            {"role": "system", "content": "Ubah isi berikut jadi jawaban jelas Bahasa Indonesia teks polos untuk Telegram. "
+             "Inti saja, maksimal 8 baris, tanpa kode mentah, tanpa JSON, tanpa markdown. "
+             "Bila isinya daftar hasil, sebutkan nama dan linknya saja."},
+            {"role": "user", "content": str(text)[:6000]}], 1200)
+        if ans and not looks_raw(ans):
+            return ans
+    except Exception:
+        pass
+    bersih = rapikan(text)
+    return bersih[:1000].rstrip() + ("\n\n(Jawaban aslinya kode mentah panjang, kupotong. Minta lebih spesifik bila perlu detailnya.)" if len(bersih) > 1000 else "")
+
 
 def send(chat_id, text):
     text = rapikan(text)
@@ -182,6 +222,8 @@ def ask_ai(chat_id, text):
     hist.append({"role": "user", "content": text})
     msgs = [{"role": "system", "content": sys_prompt(chat_id)}] + hist[-6:]
     ans = apmix_chat(msgs, max_tok(chat_id))
+    if looks_raw(ans) and not re.search(r"(?i)\b(kode|script|program|html|json|css|python|javascript|rust|php)\b", text):
+        ans = jelaskan_ulang(ans)
     hist.append({"role": "assistant", "content": ans})
     del hist[:-12]
     return ans
@@ -469,6 +511,8 @@ def run_agent(chat_id, tugas):
             detail = f" ({browse_error})" if browse_error else ""
             return ("Gagal ambil halaman/hasil web" + detail +
                     ". Tidak kukarang isinya; coba lagi nanti atau kirim link lain.")
+        if looks_raw(isi) and not re.search(r"(?i)\b(kode|script|program|html|json|css|python|javascript|rust|php)\b", tugas):
+            return jelaskan_ulang(isi)
         return isi
     for step in range(10):
         raw = apmix_chat(msgs, 3500)
@@ -796,7 +840,7 @@ def handle(chat_id, uid, msg):
         except Exception as e:
             send(chat_id, f"Error token: {e}")
     elif cmd == "/ping":
-        send(chat_id, "Pong, bot hidup v16.")
+        send(chat_id, "Pong, bot hidup v17.")
     elif cmd == "/id":
         send(chat_id, f"ID Telegram kamu: {uid}\nID chat: {chat_id}")
     elif cmd == "/status":
@@ -806,7 +850,7 @@ def handle(chat_id, uid, msg):
             tok = usage_text()
         except Exception as e:
             tok = f"token: error {e}"
-        send(chat_id, f"Bot hidup v16\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
+        send(chat_id, f"Bot hidup v17\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
     elif cmd.startswith("/"):
         send(chat_id, "Perintah tidak dikenal.\n\n" + HELP)
     else:
@@ -874,7 +918,7 @@ def bot_loop():
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         missing = [n for n, v in [("TELEGRAM_BOT_TOKEN", TG_TOKEN), ("APMIX_API_KEY", APMIX_KEY)] if not v]
-        body = (f"bot telegram ai v16 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
+        body = (f"bot telegram ai v17 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
                 f"{datetime.now(timezone.utc).isoformat()}").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
