@@ -20,9 +20,14 @@ HIST = {}
 MODE = {}  # chat_id -> "singkat" | "detail"
 SYS_SINGKAT = ("Kamu asisten AI berbahasa Indonesia. Hemat token: jawab sangat singkat, langsung ke inti, "
                "maksimal 3 kalimat kecuali user minta detail. Jangan ulangi pertanyaan, jangan basa-basi. "
-               "Jujur bila tidak tahu.")
+               "Jujur bila tidak tahu. Bot ini BISA browsing: chat berisi link, github/repo, atau kata "
+               "cari/buka otomatis diambilkan halamannya oleh bot, jadi jangan pernah bilang tidak bisa "
+               "browsing atau tidak bisa buka GitHub. Yang belum bisa: download dan kirim file video.")
 SYS_DETAIL = ("Kamu asisten AI berbahasa Indonesia yang membantu. Jawab lengkap, jelas, dan terstruktur "
-              "bila perlu. Jujur bila tidak tahu, jangan mengarang.")
+              "bila perlu. Jujur bila tidak tahu, jangan mengarang. Bot ini BISA browsing: chat berisi "
+              "link, github/repo, atau kata cari/buka otomatis diambilkan halamannya oleh bot, jadi "
+              "jangan pernah bilang tidak bisa browsing atau tidak bisa buka GitHub. Yang belum bisa: "
+              "download dan kirim file video.")
 HELP = ("Perintah:\n"
         "/help - daftar perintah\n"
         "/token - sisa token Apmix\n"
@@ -47,7 +52,8 @@ HELP = ("Perintah:\n"
         "/ping - cek bot hidup\n"
         "/id - id Telegram kamu\n"
         "/reset - hapus ingatan chat\n\n"
-        "Kirim teks untuk chat, foto untuk dianalisa, atau file teks (.txt/.md/.json/.csv/.log) untuk dibaca AI.")
+        "Kirim teks untuk chat, foto untuk dianalisa, atau file teks (.txt/.md/.json/.csv/.log) untuk dibaca AI.\n"
+        "Chat biasa yang ada link, github/repo, atau kata cari/buka otomatis browsing, tidak perlu /agent.")
 
 def load_owner():
     try:
@@ -75,6 +81,21 @@ def send(chat_id, text):
 def typing(chat_id):
     try:
         tg("sendChatAction", {"chat_id": chat_id, "action": "typing"}, timeout=10)
+    except Exception:
+        pass
+
+def send_status(chat_id, text):
+    try:
+        res = tg("sendMessage", {"chat_id": chat_id, "text": text}, timeout=20)
+        return (res.get("result") or {}).get("message_id")
+    except Exception:
+        return None
+
+def delete_status(chat_id, message_id):
+    if not message_id:
+        return
+    try:
+        tg("deleteMessage", {"chat_id": chat_id, "message_id": message_id}, timeout=10)
     except Exception:
         pass
 
@@ -353,7 +374,12 @@ Balas HANYA satu JSON per langkah, tanpa teks lain:
 {"tool": "nama_alat", "args": {...}}
 atau bila selesai:
 {"final": "jawaban akhir Bahasa Indonesia, cantumkan URL sumber bila pakai web"}
-Maksimal 5 langkah alat. Hemat: jangan ulangi alat yang sama dengan argumen sama."""
+Maksimal 5 langkah alat. Hemat: jangan ulangi alat yang sama dengan argumen sama.
+WAJIB pakai alat browsing (web_search/buka_url/github) dulu sebelum final untuk tugas yang
+menyebut link, github/repo, cari, buka, situs, atau fakta terbaru; jangan jawab dari ingatan.
+Kalau alat browsing error atau hasilnya kosong, final harus bilang gagal ambil halaman/hasil web,
+JANGAN mengarang isi dan JANGAN bilang tidak bisa browsing.
+Kamu tidak bisa download dan kirim file video; bila diminta itu, bilang jujur belum bisa."""
 
 def agent_tool(chat_id, name, args):
     if name == "web_search":
@@ -387,6 +413,16 @@ def agent_tool(chat_id, name, args):
 def run_agent(chat_id, tugas):
     msgs = [{"role": "system", "content": AGENT_SYS},
             {"role": "user", "content": tugas}]
+    browse_coba = 0
+    browse_ok = 0
+    browse_error = ""
+    def final_atau_gagal(isi):
+        # Browsing dicoba tapi semua gagal/kosong: jangan kirim karangan model.
+        if browse_coba and not browse_ok:
+            detail = f" ({browse_error})" if browse_error else ""
+            return ("Gagal ambil halaman/hasil web" + detail +
+                    ". Tidak kukarang isinya; coba lagi nanti atau kirim link lain.")
+        return isi
     for step in range(10):
         raw = apmix_chat(msgs, 2500)
         m = re.search(r"\{.*\}", raw, re.S)
@@ -395,7 +431,7 @@ def run_agent(chat_id, tugas):
         except Exception:
             obj = {}
         if "final" in obj:
-            return str(obj["final"]).replace("\\n", "\n")
+            return final_atau_gagal(str(obj["final"]).replace("\\n", "\n"))
         mf = re.search(r'"final"\s*:\s*"(.*)', raw, re.S)
         if mf:
             isi = mf.group(1)
@@ -404,7 +440,7 @@ def run_agent(chat_id, tugas):
                 isi = json.loads('"' + isi.replace('"', '\\"') + '"')
             except Exception:
                 isi = isi.replace("\\n", "\n").replace('\\"', '"')
-            return isi
+            return final_atau_gagal(isi)
         if "tool" not in obj:
             mt = re.search(r'"tool"\s*:\s*"(\w+)"', raw)
             if mt:
@@ -423,11 +459,41 @@ def run_agent(chat_id, tugas):
                 hasil = agent_tool(chat_id, name, args)
             except Exception as e:
                 hasil = f"Error alat {name}: {e}"
+            if name in ("web_search", "buka_url", "github"):
+                browse_coba += 1
+                kosong = (not str(hasil).strip()
+                          or str(hasil).startswith(("Error alat", "Tidak ada hasil", "Tidak ketemu")))
+                if kosong:
+                    browse_error = str(hasil).strip()[:200]
+                else:
+                    browse_ok += 1
             msgs.append({"role": "assistant", "content": raw})
             msgs.append({"role": "user", "content": f"Hasil alat {name}:\n{hasil}\n\nLanjut langkah berikutnya atau final."})
             continue
-        return "Agen bingung format. Coba ulangi tugasnya lebih spesifik."
-    return "Agen berhenti: langkah maksimal tercapai. Coba tugas yang lebih spesifik."
+        return final_atau_gagal("Agen bingung format. Coba ulangi tugasnya lebih spesifik.")
+    return final_atau_gagal("Agen berhenti: langkah maksimal tercapai. Coba tugas yang lebih spesifik.")
+
+URL_RE = re.compile(r"(?i)\b(?:https?://|www\.)\S+|\b[\w-]+\.(?:com|net|org|io|dev|id|co|ai|app|site|online|info|me|tv|so|to|xyz|gg|cc|live|store|tech|cloud|page|link|pro|fun|top|vip|art|blog|news|gov|edu|ac\.id|co\.id|or\.id|web\.id|my\.id)(?:/\S*)?")
+AGENT_KATA_RE = re.compile(
+    r"(?i)\b(?:github|repo|repository|cari|carikan|search|buka|bukakan|cek\s+(?:situs|web|website|link|url|halaman)|"
+    r"situs|website|internet|terbaru|berita|harga|kurs|cuaca|jadwal|skor|hasil\s+pertandingan|"
+    r"hari\s+ini|kemarin|sekarang\s+berapa|rilis|versi\s+terbaru)\b")
+
+def perlu_agent(text):
+    """Chat biasa yang harus browsing: link, github/repo, cari/buka, fakta terbaru."""
+    t = (text or "").strip()
+    if not t or t.startswith("/"):
+        return False
+    return bool(URL_RE.search(t) or AGENT_KATA_RE.search(t))
+
+def jalankan_agent(chat_id, tugas):
+    typing(chat_id)
+    status_id = send_status(chat_id, "lagi kuambil halamannya\u2026")
+    try:
+        hasil = run_agent(chat_id, tugas)
+    finally:
+        delete_status(chat_id, status_id)
+    send(chat_id, hasil)
 
 def gen_image(chat_id, prompt):
     if not prompt:
@@ -636,13 +702,12 @@ def handle(chat_id, uid, msg):
                  "buang yang sudah kedaluwarsa atau butuh kartu kredit. "
                  "Lalu buat file txt berisi daftar per kategori: nama, yang didapat, syarat, batas waktu, link resmi. "
                  "Jangan mengarang, hanya yang terbukti dari sumber." + fokus)
-        try: send(chat_id, run_agent(chat_id, tugas))
+        try: jalankan_agent(chat_id, tugas)
         except Exception as e: send(chat_id, f"Error gratisan: {e}")
     elif cmd in ("/agent", "/agen"):
         if not arg: send(chat_id, "Format: /agent tugasnya, contoh: /agent cari di github bot telegram lalu buat file txt daftarnya")
         else:
-            typing(chat_id)
-            try: send(chat_id, run_agent(chat_id, arg))
+            try: jalankan_agent(chat_id, arg)
             except Exception as e: send(chat_id, f"Error agen: {e}")
     elif cmd == "/ringkas":
         if not arg and not rtext:
@@ -680,7 +745,7 @@ def handle(chat_id, uid, msg):
         except Exception as e:
             send(chat_id, f"Error token: {e}")
     elif cmd == "/ping":
-        send(chat_id, "Pong, bot hidup v11.")
+        send(chat_id, "Pong, bot hidup v15.")
     elif cmd == "/id":
         send(chat_id, f"ID Telegram kamu: {uid}\nID chat: {chat_id}")
     elif cmd == "/status":
@@ -690,16 +755,29 @@ def handle(chat_id, uid, msg):
             tok = usage_text()
         except Exception as e:
             tok = f"token: error {e}"
-        send(chat_id, f"Bot hidup v11\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
+        send(chat_id, f"Bot hidup v15\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
     elif cmd.startswith("/"):
         send(chat_id, "Perintah tidak dikenal.\n\n" + HELP)
     else:
-        typing(chat_id)
         full = f"(konteks pesan sebelumnya: {rtext})\n{text}" if rtext else text
-        try:
-            send(chat_id, ask_ai(chat_id, full))
-        except Exception as e:
-            send(chat_id, f"Error AI: {e}")
+        auto = perlu_agent(text) or (
+            bool(rtext and URL_RE.search(rtext))
+            and bool(re.search(r"(?i)\b(ringkas|jelaskan|isi|apa)\b", text)))
+        if auto:
+            # Auto-agent: chat biasa berisi link/github/cari/buka langsung browsing.
+            tugas = (full + "\n\n(Wajib pakai alat browsing web_search/buka_url/github dulu "
+                     "sebelum final; jangan jawab dari ingatan. Kalau gagal ambil halaman, "
+                     "bilang gagal jujur, jangan mengarang.)")
+            try:
+                jalankan_agent(chat_id, tugas)
+            except Exception as e:
+                send(chat_id, f"Gagal ambil halaman/hasil web: {e}")
+        else:
+            typing(chat_id)
+            try:
+                send(chat_id, ask_ai(chat_id, full))
+            except Exception as e:
+                send(chat_id, f"Error AI: {e}")
 
 def bot_loop():
     load_owner()
@@ -745,7 +823,7 @@ def bot_loop():
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         missing = [n for n, v in [("TELEGRAM_BOT_TOKEN", TG_TOKEN), ("APMIX_API_KEY", APMIX_KEY)] if not v]
-        body = (f"bot telegram ai v14 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
+        body = (f"bot telegram ai v15 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
                 f"{datetime.now(timezone.utc).isoformat()}").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
@@ -755,7 +833,8 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-print(f"tes-ringan start port={PORT} ready={STATE['ready']}", flush=True)
-if STATE["ready"]:
-    threading.Thread(target=bot_loop, daemon=True).start()
-HTTPServer(("0.0.0.0", PORT), H).serve_forever()
+if __name__ == "__main__":
+    print(f"tes-ringan start port={PORT} ready={STATE['ready']}", flush=True)
+    if STATE["ready"]:
+        threading.Thread(target=bot_loop, daemon=True).start()
+    HTTPServer(("0.0.0.0", PORT), H).serve_forever()
