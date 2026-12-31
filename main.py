@@ -173,14 +173,17 @@ def delete_status(chat_id, message_id):
 def apmix_chat(msgs, max_tokens):
     body = json.dumps({"model": MODEL, "messages": msgs, "max_tokens": max_tokens}).encode()
     last = None
-    for attempt in range(2):
+    for attempt in range(3):
         req = urllib.request.Request(
             "https://api.apmix.ai/v1/chat/completions", data=body,
             headers={"Content-Type": "application/json", "Authorization": f"Bearer {APMIX_KEY}"}, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=120) as r:
                 out = json.load(r)
-            ans = (out["choices"][0]["message"].get("content") or "").strip()
+            _c = out["choices"][0]["message"].get("content") or ""
+            if isinstance(_c, list):
+                _c = "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in _c)
+            ans = str(_c).strip()
             # Jawaban terpotong batas token: sambung, jangan kirim setengah kalimat.
             sambung = 0
             while ans and out["choices"][0].get("finish_reason") == "length" and sambung < 2:
@@ -193,20 +196,25 @@ def apmix_chat(msgs, max_tokens):
                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {APMIX_KEY}"}, method="POST")
                 with urllib.request.urlopen(req2, timeout=120) as r:
                     out = json.load(r)
-                lanjut = (out["choices"][0]["message"].get("content") or "").strip()
+                _c2 = out["choices"][0]["message"].get("content") or ""
+                if isinstance(_c2, list):
+                    _c2 = "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in _c2)
+                lanjut = str(_c2).strip()
                 if not lanjut:
                     break
                 ans = ans + ("" if ans.endswith((" ", "\n")) or lanjut.startswith((" ", "\n", ".", ",", "!", "?")) else " ") + lanjut
             if ans:
                 return ans
-            if attempt == 1:
+            if attempt == 2:
                 raise RuntimeError("AI membalas kosong, coba kirim lagi atau pakai /detail")
-            body = json.dumps({"model": MODEL, "messages": msgs, "max_tokens": max(max_tokens, 2000)}).encode()
+            # Kosong biasanya token habis di penalaran: naikkan batas + paksa jawab sekarang.
+            msgs = msgs + [{"role": "user", "content": "Balas sekarang dengan jawaban akhir yang jelas dan ringkas. Jangan kosong, jangan berpikir panjang."}]
+            body = json.dumps({"model": MODEL, "messages": msgs, "max_tokens": max(max_tokens, 2000) * (attempt + 2)}).encode()
             time.sleep(2)
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "ignore")[:300]
             last = RuntimeError(f"HTTP {e.code}: {detail}")
-            if e.code not in (429, 500, 502, 503) or attempt == 1:
+            if e.code not in (429, 500, 502, 503) or attempt == 2:
                 raise last
             time.sleep(3)
     raise last
@@ -443,6 +451,63 @@ def github_cari(q):
                      f"\n{it['html_url']}")
     return "\n".join(lines) if len(lines)>1 else "Tidak ketemu repo untuk: "+q
 
+GITHUB_REPO_RE = re.compile(r"github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?(?:[/?#\s]|$)")
+
+def github_repo_info(u):
+    """Info repo ringkas via API GitHub: metadata, bahasa, struktur, README."""
+    m = GITHUB_REPO_RE.search(u or "")
+    if not m:
+        return None
+    owner, repo = m.group(1), m.group(2).rstrip(".")
+    if owner in ("features", "topics", "search", "login", "join", "explore", "marketplace", "settings", "orgs", "users"):
+        return None
+    def api(path, raw=False):
+        req = urllib.request.Request("https://api.github.com" + path, headers={
+            "User-Agent": "zoara-bot",
+            "Accept": "application/vnd.github.raw+json" if raw else "application/vnd.github+json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = r.read(300000)
+        return data.decode("utf-8", "ignore") if raw else json.loads(data)
+    d = api(f"/repos/{owner}/{repo}")
+    lines = [f"Repo: {d.get('full_name')}",
+             f"Deskripsi: {d.get('description') or '-'}",
+             f"Bintang: {d.get('stargazers_count', 0)}, fork: {d.get('forks_count', 0)}, isu terbuka: {d.get('open_issues_count', 0)}",
+             f"Bahasa utama: {d.get('language') or '-'}, lisensi: {(d.get('license') or {}).get('spdx_id') or '-'}",
+             f"Branch utama: {d.get('default_branch')}, ukuran: {d.get('size', 0)} KB, update terakhir: {str(d.get('pushed_at'))[:10]}",
+             f"URL: {d.get('html_url')}"]
+    try:
+        langs = api(f"/repos/{owner}/{repo}/languages")
+        total = sum(langs.values()) or 1
+        lines.append("Bahasa: " + ", ".join(f"{k} {v * 100 // total}%" for k, v in list(langs.items())[:6]))
+    except Exception:
+        pass
+    try:
+        tree = api(f"/repos/{owner}/{repo}/git/trees/{d.get('default_branch') or 'main'}?recursive=1")
+        paths = [t["path"] for t in tree.get("tree", []) if t.get("type") == "blob"]
+        atas = sorted({p.split("/")[0] for p in paths})
+        lines.append(f"Total file: {len(paths)}")
+        lines.append("Folder/file atas: " + ", ".join(atas[:40]))
+        penting = [p for p in paths if re.search(r"(?i)(^|/)(readme|build\.gradle|settings\.gradle|package\.json|cargo\.toml|requirements|dockerfile|\.github/workflows/)", p)]
+        if penting:
+            lines.append("File penting: " + ", ".join(penting[:25]))
+    except Exception:
+        try:
+            tree = api(f"/repos/{owner}/{repo}/git/trees/{d.get('default_branch') or 'main'}")
+            atas = sorted(t["path"] for t in tree.get("tree", []))
+            if atas:
+                lines.append("Folder/file atas: " + ", ".join(atas[:40]))
+        except Exception:
+            pass
+    try:
+        readme = api(f"/repos/{owner}/{repo}/readme", raw=True)
+        readme = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", readme)
+        readme = re.sub(r"\n{3,}", "\n\n", readme).strip()
+        if readme:
+            lines.append("\nREADME (potongan):\n" + readme[:3500])
+    except Exception:
+        pass
+    return "\n".join(lines)[:7000]
+
 def buka_url(u):
     if not u.startswith("http"): u="https://"+u
     req=urllib.request.Request(u,headers={"User-Agent":"Mozilla/5.0"})
@@ -475,7 +540,9 @@ def agent_tool(chat_id, name, args):
         items, konteks = web_riset(str(args.get("query", "")))
         return konteks[:6000] or "Tidak ada hasil."
     if name == "buka_url":
-        return buka_url(str(args.get("url", "")))[:6000]
+        u = str(args.get("url", ""))
+        info = github_repo_info(u) if "github.com" in u else None
+        return (info or buka_url(u))[:6000]
     if name == "github":
         return github_cari(str(args.get("query", "")))[:4000]
     if name == "hitung":
@@ -577,8 +644,40 @@ def perlu_agent(text):
         return False
     return bool(URL_RE.search(t) or AGENT_KATA_RE.search(t))
 
+def analisa_repo_langsung(chat_id, tugas):
+    """Link repo GitHub + minta analisa: ambil API, jawab langsung tanpa loop JSON."""
+    m = re.search(r"https?://\S*github\.com/\S+", tugas)
+    if not m or not re.search(r"(?i)\b(analisa|analisis|jelaskan|review|ulas|apa ini|fungsi|layak)\b", tugas):
+        return False
+    info = github_repo_info(m.group(0))
+    if not info:
+        return False
+    prompt = ("Analisa repo GitHub berikut hanya dari data di bawah, jangan mengarang di luar data. "
+              "Jawab Bahasa Indonesia teks polos daftar nomor: 1. fungsi utama, 2. bahasa dan framework, "
+              "3. struktur folder penting, 4. cara build dan menjalankan (bila tidak ada di data, bilang tidak disebut), "
+              "5. fitur utama, 6. kekurangan atau risiko yang kelihatan, 7. kesimpulan layak dipakai atau tidak. "
+              "Ringkas tapi jelas, jangan kirim kode mentah.\n\nPermintaan user: " + tugas[:500] + "\n\nData repo:\n" + info)
+    ans = apmix_chat([{"role": "system", "content": SYS_DETAIL},
+                      {"role": "user", "content": prompt}], 3000)
+    if looks_raw(ans):
+        ans = jelaskan_ulang(ans)
+    hist = HIST.setdefault(chat_id, [])
+    hist.append({"role": "user", "content": tugas})
+    hist.append({"role": "assistant", "content": ans})
+    del hist[:-12]
+    send(chat_id, ans)
+    return True
+
 def jalankan_agent(chat_id, tugas):
     typing(chat_id)
+    status_id = send_status(chat_id, "lagi kuambil halamannya\u2026")
+    try:
+        if analisa_repo_langsung(chat_id, tugas):
+            return
+    except Exception as e:
+        print("analisa repo langsung gagal, lanjut agen:", e, flush=True)
+    finally:
+        delete_status(chat_id, status_id)
     status_id = send_status(chat_id, "lagi kuambil halamannya\u2026")
     try:
         hasil = run_agent(chat_id, tugas)
@@ -840,7 +939,7 @@ def handle(chat_id, uid, msg):
         except Exception as e:
             send(chat_id, f"Error token: {e}")
     elif cmd == "/ping":
-        send(chat_id, "Pong, bot hidup v17.")
+        send(chat_id, "Pong, bot hidup v18.")
     elif cmd == "/id":
         send(chat_id, f"ID Telegram kamu: {uid}\nID chat: {chat_id}")
     elif cmd == "/status":
@@ -850,7 +949,7 @@ def handle(chat_id, uid, msg):
             tok = usage_text()
         except Exception as e:
             tok = f"token: error {e}"
-        send(chat_id, f"Bot hidup v17\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
+        send(chat_id, f"Bot hidup v18\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
     elif cmd.startswith("/"):
         send(chat_id, "Perintah tidak dikenal.\n\n" + HELP)
     else:
@@ -918,7 +1017,7 @@ def bot_loop():
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         missing = [n for n, v in [("TELEGRAM_BOT_TOKEN", TG_TOKEN), ("APMIX_API_KEY", APMIX_KEY)] if not v]
-        body = (f"bot telegram ai v17 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
+        body = (f"bot telegram ai v18 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
                 f"{datetime.now(timezone.utc).isoformat()}").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
