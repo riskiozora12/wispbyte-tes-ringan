@@ -18,16 +18,21 @@ START = time.time()
 STATE = {"ready": bool(TG_TOKEN and APMIX_KEY), "owner": None, "last": None}
 HIST = {}
 MODE = {}  # chat_id -> "singkat" | "detail"
+FORMAT_TELEGRAM = (" Format Telegram teks polos: TANPA markdown, tanpa **tebal**, tanpa # heading, "
+                   "tanpa tabel, tanpa code fence. Daftar pakai nomor sederhana 1. 2. 3. "
+                   "Kalimat harus utuh sampai selesai, jangan berhenti di tengah kalimat. "
+                   "Jawab inti dulu, baru penjelasan singkat bila perlu.")
 SYS_SINGKAT = ("Kamu asisten AI berbahasa Indonesia. Hemat token: jawab sangat singkat, langsung ke inti, "
                "maksimal 3 kalimat kecuali user minta detail. Jangan ulangi pertanyaan, jangan basa-basi. "
                "Jujur bila tidak tahu. Bot ini BISA browsing: chat berisi link, github/repo, atau kata "
                "cari/buka otomatis diambilkan halamannya oleh bot, jadi jangan pernah bilang tidak bisa "
-               "browsing atau tidak bisa buka GitHub. Yang belum bisa: download dan kirim file video.")
+               "browsing atau tidak bisa buka GitHub. Yang belum bisa: download dan kirim file video."
+               + FORMAT_TELEGRAM)
 SYS_DETAIL = ("Kamu asisten AI berbahasa Indonesia yang membantu. Jawab lengkap, jelas, dan terstruktur "
               "bila perlu. Jujur bila tidak tahu, jangan mengarang. Bot ini BISA browsing: chat berisi "
               "link, github/repo, atau kata cari/buka otomatis diambilkan halamannya oleh bot, jadi "
               "jangan pernah bilang tidak bisa browsing atau tidak bisa buka GitHub. Yang belum bisa: "
-              "download dan kirim file video.")
+              "download dan kirim file video." + FORMAT_TELEGRAM)
 HELP = ("Perintah:\n"
         "/help - daftar perintah\n"
         "/token - sisa token Apmix\n"
@@ -73,10 +78,36 @@ def tg(method, payload=None, timeout=35):
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.load(r)
 
+def rapikan(text):
+    """Markdown model -> teks polos Telegram yang jelas dibaca."""
+    t = str(text or "").replace("\\n", "\n").strip()
+    t = re.sub(r"```[a-zA-Z0-9_-]*\n?", "", t)                 # code fence
+    t = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"\1 \2", t)  # link markdown
+    t = re.sub(r"\*\*(.+?)\*\*", r"\1", t, flags=re.S)        # **tebal**
+    t = re.sub(r"__(.+?)__", r"\1", t, flags=re.S)
+    t = re.sub(r"(?m)^\s{0,3}#{1,6}\s+", "", t)               # heading
+    t = re.sub(r"(?m)^\s*>\s?", "", t)                        # kutipan
+    t = re.sub(r"(?m)^\s*\|?[\s:|-]+\|[\s:|-]*$", "", t)     # garis tabel
+    t = re.sub(r"(?m)^\s*\|\s*", "", t)
+    t = re.sub(r"[ \t]*\|[ \t]*", " - ", t) if "|" in t else t
+    t = re.sub(r"(?m)[ \t]*-[ \t]*$", "", t)
+    t = t.replace("`", "")
+    t = re.sub(r"\n{3,}", "\n\n", t)
+    return t.strip() or "(kosong)"
+
 def send(chat_id, text):
-    text = text or "(kosong)"
-    for i in range(0, len(text), 4000):
-        tg("sendMessage", {"chat_id": chat_id, "text": text[i:i+4000]}, timeout=20)
+    text = rapikan(text)
+    while text:
+        if len(text) <= 4000:
+            potong, text = text, ""
+        else:
+            batas = text.rfind("\n", 0, 4000)
+            if batas < 1000:
+                batas = text.rfind(" ", 0, 4000)
+            if batas < 1000:
+                batas = 4000
+            potong, text = text[:batas].strip(), text[batas:].strip()
+        tg("sendMessage", {"chat_id": chat_id, "text": potong}, timeout=20)
 
 def typing(chat_id):
     try:
@@ -110,6 +141,22 @@ def apmix_chat(msgs, max_tokens):
             with urllib.request.urlopen(req, timeout=120) as r:
                 out = json.load(r)
             ans = (out["choices"][0]["message"].get("content") or "").strip()
+            # Jawaban terpotong batas token: sambung, jangan kirim setengah kalimat.
+            sambung = 0
+            while ans and out["choices"][0].get("finish_reason") == "length" and sambung < 2:
+                sambung += 1
+                msgs2 = msgs + [{"role": "assistant", "content": ans},
+                                {"role": "user", "content": "Lanjutkan persis dari potongan terakhir sampai kalimat dan jawaban selesai. Jangan ulangi bagian sebelumnya, jangan mulai dari awal."}]
+                req2 = urllib.request.Request(
+                    "https://api.apmix.ai/v1/chat/completions",
+                    data=json.dumps({"model": MODEL, "messages": msgs2, "max_tokens": max_tokens}).encode(),
+                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {APMIX_KEY}"}, method="POST")
+                with urllib.request.urlopen(req2, timeout=120) as r:
+                    out = json.load(r)
+                lanjut = (out["choices"][0]["message"].get("content") or "").strip()
+                if not lanjut:
+                    break
+                ans = ans + ("" if ans.endswith((" ", "\n")) or lanjut.startswith((" ", "\n", ".", ",", "!", "?")) else " ") + lanjut
             if ans:
                 return ans
             if attempt == 1:
@@ -128,7 +175,7 @@ def sys_prompt(chat_id):
     return SYS_DETAIL if MODE.get(chat_id) == "detail" else SYS_SINGKAT
 
 def max_tok(chat_id):
-    return 2000 if MODE.get(chat_id) == "detail" else 700
+    return 3000 if MODE.get(chat_id) == "detail" else 1500
 
 def ask_ai(chat_id, text):
     hist = HIST.setdefault(chat_id, [])
@@ -373,7 +420,7 @@ Alat:
 Balas HANYA satu JSON per langkah, tanpa teks lain:
 {"tool": "nama_alat", "args": {...}}
 atau bila selesai:
-{"final": "jawaban akhir Bahasa Indonesia, cantumkan URL sumber bila pakai web"}
+{"final": "jawaban akhir Bahasa Indonesia teks polos tanpa markdown/**tebal**/heading/tabel, daftar nomor sederhana, kalimat utuh tidak terpotong, cantumkan URL sumber bila pakai web"}
 Maksimal 5 langkah alat. Hemat: jangan ulangi alat yang sama dengan argumen sama.
 WAJIB pakai alat browsing (web_search/buka_url/github) dulu sebelum final untuk tugas yang
 menyebut link, github/repo, cari, buka, situs, atau fakta terbaru; jangan jawab dari ingatan.
@@ -424,7 +471,7 @@ def run_agent(chat_id, tugas):
                     ". Tidak kukarang isinya; coba lagi nanti atau kirim link lain.")
         return isi
     for step in range(10):
-        raw = apmix_chat(msgs, 2500)
+        raw = apmix_chat(msgs, 3500)
         m = re.search(r"\{.*\}", raw, re.S)
         try:
             obj = json.loads(m.group(0)) if m else {}
@@ -493,6 +540,10 @@ def jalankan_agent(chat_id, tugas):
         hasil = run_agent(chat_id, tugas)
     finally:
         delete_status(chat_id, status_id)
+    hist = HIST.setdefault(chat_id, [])
+    hist.append({"role": "user", "content": tugas})
+    hist.append({"role": "assistant", "content": hasil})
+    del hist[:-12]
     send(chat_id, hasil)
 
 def gen_image(chat_id, prompt):
@@ -745,7 +796,7 @@ def handle(chat_id, uid, msg):
         except Exception as e:
             send(chat_id, f"Error token: {e}")
     elif cmd == "/ping":
-        send(chat_id, "Pong, bot hidup v15.")
+        send(chat_id, "Pong, bot hidup v16.")
     elif cmd == "/id":
         send(chat_id, f"ID Telegram kamu: {uid}\nID chat: {chat_id}")
     elif cmd == "/status":
@@ -755,7 +806,7 @@ def handle(chat_id, uid, msg):
             tok = usage_text()
         except Exception as e:
             tok = f"token: error {e}"
-        send(chat_id, f"Bot hidup v15\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
+        send(chat_id, f"Bot hidup v16\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
     elif cmd.startswith("/"):
         send(chat_id, "Perintah tidak dikenal.\n\n" + HELP)
     else:
@@ -823,7 +874,7 @@ def bot_loop():
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         missing = [n for n, v in [("TELEGRAM_BOT_TOKEN", TG_TOKEN), ("APMIX_API_KEY", APMIX_KEY)] if not v]
-        body = (f"bot telegram ai v15 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
+        body = (f"bot telegram ai v16 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
                 f"{datetime.now(timezone.utc).isoformat()}").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
