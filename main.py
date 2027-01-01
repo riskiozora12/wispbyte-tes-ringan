@@ -644,6 +644,57 @@ def perlu_agent(text):
         return False
     return bool(URL_RE.search(t) or AGENT_KATA_RE.search(t))
 
+# Router hybrid hasil optimasi DSPy 2 Jan 2027 (dev 28 pesan jebakan:
+# regex lama 16/28, DSPy 27/28, hybrid zona abu-abu 27/28 dengan call
+# LLM hanya 11/28 pesan). Demo seimbang dari trainset DSPy.
+ROUTER_DEMO = [
+    ("harga emas hari ini berapa", "browsing"),
+    ("cuaca di Banjarmasin besok", "browsing"),
+    ("skor pertandingan MU semalam", "browsing"),
+    ("siapa gubernur Kalimantan Selatan saat ini", "browsing"),
+    ("kalau harga 50rb diskon 10 persen jadi berapa", "chat"),
+    ("cari makan yuk lapar banget", "chat"),
+    ("repo itu maksudnya apa sih", "chat"),
+    ("jelaskan cara kerja internet secara sederhana", "chat"),
+]
+ABU_BROWSING_RE = re.compile(
+    r"(?i)\b(apa sih|maksudnya|cara kerja\w*|itu apa|puisi|pantun|jadwal belajar|"
+    r"cari makan|buka aplikasi|diskon|kalau .{0,40}jadi berapa)\b")
+ABU_CHAT_RE = re.compile(
+    r"(?i)\b(saat ini|sekarang|viral|trending|terakhir|postingan|terkini|"
+    r"minggu ini|tadi malam|semalam)\b")
+
+def router_llm(text, fallback):
+    """Putuskan browsing/chat pakai few-shot; gagal/ngawur -> fallback regex."""
+    contoh = "\n".join(f'Pesan: "{p}" -> {l}' for p, l in ROUTER_DEMO)
+    prompt = ("Tentukan apakah pesan pengguna perlu browsing web (info terkini, "
+              "isi link/repo/situs, harga/kurs/cuaca/skor/jadwal/berita saat ini) "
+              "atau cukup chat (pengetahuan umum stabil, konsep, hitungan, "
+              "terjemahan, karangan, idiom). Jawab satu kata persis: browsing "
+              "atau chat.\n\n" + contoh + f'\nPesan: "{text[:300]}" ->')
+    try:
+        ans = apmix_chat([{"role": "user", "content": prompt}], 200)
+        kata = re.findall(r"(?i)\b(browsing|chat)\b", ans or "")
+        if kata:
+            return kata[0].lower() == "browsing"
+    except Exception as e:
+        print("router llm gagal, fallback regex:", e, flush=True)
+    return fallback
+
+def perlu_agent_v2(text):
+    """Regex dulu; LLM router hanya untuk zona abu-abu, hemat kuota."""
+    t = (text or "").strip()
+    if not t or t.startswith("/"):
+        return False
+    if URL_RE.search(t):
+        return True
+    dasar = bool(AGENT_KATA_RE.search(t))
+    if dasar and ABU_BROWSING_RE.search(t):
+        return router_llm(t, True)
+    if not dasar and ABU_CHAT_RE.search(t):
+        return router_llm(t, False)
+    return dasar
+
 def analisa_repo_langsung(chat_id, tugas):
     """Link repo GitHub + minta analisa: ambil API, jawab langsung tanpa loop JSON."""
     m = re.search(r"https?://\S*github\.com/\S+", tugas)
@@ -939,7 +990,7 @@ def handle(chat_id, uid, msg):
         except Exception as e:
             send(chat_id, f"Error token: {e}")
     elif cmd == "/ping":
-        send(chat_id, "Pong, bot hidup v18.")
+        send(chat_id, "Pong, bot hidup v19.")
     elif cmd == "/id":
         send(chat_id, f"ID Telegram kamu: {uid}\nID chat: {chat_id}")
     elif cmd == "/status":
@@ -949,12 +1000,12 @@ def handle(chat_id, uid, msg):
             tok = usage_text()
         except Exception as e:
             tok = f"token: error {e}"
-        send(chat_id, f"Bot hidup v18\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
+        send(chat_id, f"Bot hidup v19\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
     elif cmd.startswith("/"):
         send(chat_id, "Perintah tidak dikenal.\n\n" + HELP)
     else:
         full = f"(konteks pesan sebelumnya: {rtext})\n{text}" if rtext else text
-        auto = perlu_agent(text) or (
+        auto = perlu_agent_v2(text) or (
             bool(rtext and URL_RE.search(rtext))
             and bool(re.search(r"(?i)\b(ringkas|jelaskan|isi|apa)\b", text)))
         if auto:
@@ -1017,7 +1068,7 @@ def bot_loop():
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         missing = [n for n, v in [("TELEGRAM_BOT_TOKEN", TG_TOKEN), ("APMIX_API_KEY", APMIX_KEY)] if not v]
-        body = (f"bot telegram ai v18 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
+        body = (f"bot telegram ai v19 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
                 f"{datetime.now(timezone.utc).isoformat()}").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
