@@ -20,8 +20,13 @@ MODEL_PILIHAN = {  # nama pilihan -> (jalur, model)
 }
 PILIHAN_CHAT = {}  # chat_id -> "deepseek" | "hy4" | "kilo" (default deepseek)
 KILO_VISION = ["particle-ai/particle-1:free",
+               "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
                "nvidia/nemotron-3.5-super-vl:free",
                "openrouter/free"]
+# OVH AI Endpoints anonim (tanpa key), vision terbukti 2 Jan 2027 baca chart XAUUSD H1.
+OVH_VISION = ["qwen3-vl-30b-a3b",
+              "Qwen2.5-VL-72B-Instruct",
+              "Mistral-Small-3.2-24B-Instruct-2506"]
 PORT = int(os.environ.get("PORT") or os.environ.get("SERVER_PORT") or 9736)
 START = time.time()
 STATE = {"ready": bool(TG_TOKEN and APMIX_KEY), "owner": None, "last": None}
@@ -269,6 +274,22 @@ def kilo_chat(msgs, max_tokens, model="kilo-auto/free"):
         raise RuntimeError("Kilo membalas kosong, coba lagi")
     return ans
 
+def ovh_chat(msgs, max_tokens, model):
+    """OVH AI Endpoints anonim, tanpa key (2 RPM/IP/model)."""
+    body = json.dumps({"model": model, "messages": msgs, "max_tokens": max_tokens}).encode()
+    req = urllib.request.Request(
+        "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions", data=body,
+        headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=120) as r:
+        out = json.load(r)
+    _c = out["choices"][0]["message"].get("content") or ""
+    if isinstance(_c, list):
+        _c = "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in _c)
+    ans = str(_c).strip()
+    if not ans:
+        raise RuntimeError("OVH membalas kosong, coba lagi")
+    return ans
+
 def model_aktif(chat_id):
     return PILIHAN_CHAT.get(chat_id, "deepseek")
 
@@ -315,18 +336,32 @@ def ask_ai_image(chat_id, file_id, caption):
               "jangan mengarang angka, 5) skenario utama dan lawan beserta invalidasi, area entry, stop, target, "
               "dan perkiraan RR bila angkanya terbaca, 6) status valid/watch/no-trade (RR di bawah 1:2 = no-trade). "
               "Akhiri catatan bukan saran finansial. Kalau bukan chart, jelaskan isinya singkat dan jelas.")
+    # Caption "/agent analisa ini" tetap masuk vision, awalan perintah dibuang.
+    caption = re.sub(r"(?i)^/agent\b\s*", "", caption or "").strip()
     if caption:
         prompt += " Permintaan user: " + caption
-    msgs = [{"role": "system", "content": sys_prompt(chat_id, "chart trading " + (caption or ""))},
+    msgs = [{"role": "system", "content": sys_prompt(chat_id, "chart trading " + caption)},
             {"role": "user", "content": [{"type": "text", "text": prompt},
                                           {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}]}]
+    mt = max(max_tok(chat_id), 2000)
+    # Rantai fallback berurutan + retry: hy4 Apmix (multimodal) -> OVH anonim -> Kilo :free.
+    jalur = [("hy4 Apmix", lambda: apmix_chat(msgs, mt, "tencent/hy4.1-flash-free"))]
+    jalur += [(f"OVH {m}", (lambda m=m: ovh_chat(msgs, mt, m))) for m in OVH_VISION]
+    jalur += [(f"Kilo {m}", (lambda m=m: kilo_chat(msgs, mt, m))) for m in KILO_VISION]
     last = None
-    for model in KILO_VISION:
-        try:
-            return kilo_chat(msgs, max(max_tok(chat_id), 2000), model)
-        except Exception as e:
-            last = e
-    raise RuntimeError(f"vision Kilo gagal semua model: {last}")
+    for nama, fn in jalur:
+        for attempt in range(2):
+            try:
+                return fn()
+            except Exception as e:
+                last = e
+                kode = getattr(e, "code", None)
+                # 503/429/5xx flaky: retry sekali; error lain langsung jalur berikutnya.
+                if attempt == 0 and (kode in (429, 500, 502, 503) or "503" in str(e) or "429" in str(e)):
+                    time.sleep(3)
+                    continue
+                break
+    raise RuntimeError(f"vision gagal semua jalur (hy4/OVH/Kilo): {last}")
 def send_photo(chat_id, img, caption):
     boundary = uuid.uuid4().hex
     parts = []
@@ -1071,7 +1106,7 @@ def handle(chat_id, uid, msg):
         except Exception as e:
             send(chat_id, f"Error token: {e}")
     elif cmd == "/ping":
-        send(chat_id, "Pong, bot hidup v22.")
+        send(chat_id, "Pong, bot hidup v23.")
     elif cmd == "/id":
         send(chat_id, f"ID Telegram kamu: {uid}\nID chat: {chat_id}")
     elif cmd == "/status":
@@ -1081,7 +1116,7 @@ def handle(chat_id, uid, msg):
             tok = usage_text()
         except Exception as e:
             tok = f"token: error {e}"
-        send(chat_id, f"Bot hidup v22\nUptime: {up}\nWaktu: {wita}\nModel: {model_aktif(chat_id)} ({MODEL_PILIHAN[model_aktif(chat_id)][1]})\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
+        send(chat_id, f"Bot hidup v23\nUptime: {up}\nWaktu: {wita}\nModel: {model_aktif(chat_id)} ({MODEL_PILIHAN[model_aktif(chat_id)][1]})\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
     elif cmd.startswith("/"):
         send(chat_id, "Perintah tidak dikenal.\n\n" + HELP)
     else:
@@ -1149,7 +1184,7 @@ def bot_loop():
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         missing = [n for n, v in [("TELEGRAM_BOT_TOKEN", TG_TOKEN), ("APMIX_API_KEY", APMIX_KEY)] if not v]
-        body = (f"bot telegram ai v22 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
+        body = (f"bot telegram ai v23 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
                 f"{datetime.now(timezone.utc).isoformat()}").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
