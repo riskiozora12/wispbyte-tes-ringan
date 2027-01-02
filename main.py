@@ -84,6 +84,7 @@ HELP = ("Perintah:\n"
         "/singkat - mode hemat token (default)\n"
         "/detail - mode jawaban lengkap\n"
         "/model [kilo|deepseek|hy4] - lihat/ganti model chat\n"
+        "analisa xauusd - analisa multi-timeframe M15/H1/H4/D1 dari data terbaru, tanpa screenshot\n"
         "/models - daftar model tersedia\n"
         "/artikel <topik> - tulis artikel\n"
         "/agent <tugas> - agen AI pakai alat: web, GitHub, file, gambar\n"
@@ -884,6 +885,139 @@ def usage_text():
     lines.append(f"Reset: {u.get('resets_at') or 'tidak ada'}")
     return "\n".join(lines)
 
+# --- Analisa trading tanpa screenshot: data OHLCV gratis Yahoo Finance (tanpa key) ---
+SIMBOL_YAHOO = {
+    "xauusd": ("GC=F", "Emas (futures COMEX GC=F, proksi XAUUSD)"),
+    "gold": ("GC=F", "Emas (futures COMEX GC=F, proksi XAUUSD)"),
+    "emas": ("GC=F", "Emas (futures COMEX GC=F, proksi XAUUSD)"),
+    "xagusd": ("SI=F", "Perak (futures SI=F)"),
+    "btc": ("BTC-USD", "Bitcoin"), "bitcoin": ("BTC-USD", "Bitcoin"),
+    "eth": ("ETH-USD", "Ethereum"), "ethereum": ("ETH-USD", "Ethereum"),
+    "eurusd": ("EURUSD=X", "EUR/USD"), "gbpusd": ("GBPUSD=X", "GBP/USD"),
+    "usdjpy": ("JPY=X", "USD/JPY"), "audusd": ("AUDUSD=X", "AUD/USD"),
+    "usdcad": ("CAD=X", "USD/CAD"), "usdchf": ("CHF=X", "USD/CHF"),
+    "nzdusd": ("NZDUSD=X", "NZD/USD"),
+    "spx": ("^GSPC", "S&P 500"), "nasdaq": ("^IXIC", "Nasdaq"),
+    "dow": ("^DJI", "Dow Jones"), "ihsg": ("^JKSE", "IHSG"),
+    "oil": ("CL=F", "Minyak WTI (CL=F)"), "wti": ("CL=F", "Minyak WTI (CL=F)"),
+    "brent": ("BZ=F", "Minyak Brent (BZ=F)"),
+}
+
+def _yahoo_ohlc(simbol, interval, rng):
+    u = ("https://query1.finance.yahoo.com/v8/finance/chart/"
+         + urllib.parse.quote(simbol, safe="") + f"?interval={interval}&range={rng}")
+    req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=25) as r:
+        d = json.load(r)
+    res = d["chart"]["result"][0]
+    ts = res.get("timestamp") or []
+    q = res["indicators"]["quote"][0]
+    bars = []
+    for i, t in enumerate(ts):
+        o, h, l, c = q["open"][i], q["high"][i], q["low"][i], q["close"][i]
+        if None in (o, h, l, c):
+            continue
+        v = (q.get("volume") or [None] * len(ts))[i] or 0
+        bars.append((t, float(o), float(h), float(l), float(c), float(v)))
+    return bars
+
+def _resample(bars, jam):
+    out, cur = [], None
+    for t, o, h, l, c, v in bars:
+        bucket = t - (t % (jam * 3600))
+        if cur and cur[0] == bucket:
+            cur = (bucket, cur[1], max(cur[2], h), min(cur[3], l), c, cur[5] + v)
+        else:
+            if cur: out.append(cur)
+            cur = (bucket, o, h, l, c, v)
+    if cur: out.append(cur)
+    return out
+
+def _ema(vals, n):
+    if len(vals) < n: return None
+    k = 2 / (n + 1); e = sum(vals[:n]) / n
+    for v in vals[n:]: e = v * k + e * (1 - k)
+    return e
+
+def _rsi(closes, n=14):
+    if len(closes) <= n: return None
+    gains = [max(closes[i] - closes[i-1], 0) for i in range(1, len(closes))]
+    losses = [max(closes[i-1] - closes[i], 0) for i in range(1, len(closes))]
+    ag, al = sum(gains[:n]) / n, sum(losses[:n]) / n
+    for g, l in zip(gains[n:], losses[n:]):
+        ag = (ag * (n - 1) + g) / n; al = (al * (n - 1) + l) / n
+    return 100.0 if al == 0 else 100 - 100 / (1 + ag / al)
+
+def _atr(bars, n=14):
+    if len(bars) <= n: return None
+    trs = []
+    for i in range(1, len(bars)):
+        h, l, pc = bars[i][2], bars[i][3], bars[i-1][4]
+        trs.append(max(h - l, abs(h - pc), abs(l - pc)))
+    a = sum(trs[:n]) / n
+    for tr in trs[n:]: a = (a * (n - 1) + tr) / n
+    return a
+
+def _ringkas_tf(nama, bars):
+    if len(bars) < 30:
+        return f"{nama}: data kurang ({len(bars)} candle)"
+    closes = [b[4] for b in bars]
+    last = bars[-1]
+    waktu = (datetime.fromtimestamp(last[0], timezone.utc) + timedelta(hours=8)).strftime("%d-%m %H:%M WITA")
+    ema20, ema50, ema200 = _ema(closes, 20), _ema(closes, 50), _ema(closes, 200)
+    rsi, atr = _rsi(closes), _atr(bars)
+    ema12, ema26 = _ema(closes, 12), _ema(closes, 26)
+    macd = (ema12 - ema26) if ema12 is not None and ema26 is not None else None
+    # swing sederhana: high/low tertinggi-terendah 20 candle terakhir + sebelumnya
+    hi20 = max(b[2] for b in bars[-20:]); lo20 = min(b[3] for b in bars[-20:])
+    hi_prev = max(b[2] for b in bars[-40:-20]); lo_prev = min(b[3] for b in bars[-40:-20])
+    struktur = ("HH/HL (naik)" if hi20 > hi_prev and lo20 > lo_prev else
+                "LH/LL (turun)" if hi20 < hi_prev and lo20 < lo_prev else "campuran/range")
+    def f(x, d=2): return f"{x:.{d}f}" if x is not None else "-"
+    return (f"{nama} ({len(bars)} candle, candle terakhir {waktu}): close {f(last[4])}, "
+            f"struktur {struktur}, high20 {f(hi20)}, low20 {f(lo20)}, "
+            f"EMA20 {f(ema20)}, EMA50 {f(ema50)}, EMA200 {f(ema200)}, "
+            f"RSI14 {f(rsi, 1)}, MACD {f(macd, 3)}, ATR14 {f(atr)}")
+
+def analisa_chart(chat_id, kata):
+    kunci = re.sub(r"[^a-z0-9]", "", (kata or "").lower())
+    simbol, label = SIMBOL_YAHOO.get(kunci, (None, None))
+    if not simbol:
+        # coba sebagai ticker saham langsung, mis. AAPL, BBCA.JK
+        kandidat = (kata or "").strip().upper()
+        if re.fullmatch(r"[A-Z0-9.^=-]{1,12}", kandidat):
+            simbol, label = kandidat, kandidat
+        else:
+            return ("Simbol tidak dikenal. Contoh: analisa xauusd, analisa btc, analisa eurusd, "
+                    "analisa ihsg, atau ticker saham mis. analisa AAPL.")
+    m15 = _yahoo_ohlc(simbol, "15m", "1mo")
+    h1 = _yahoo_ohlc(simbol, "60m", "1mo")
+    d1 = _yahoo_ohlc(simbol, "1d", "1y")
+    if not h1 and not d1:
+        return f"Data {label} tidak tersedia dari Yahoo Finance saat ini."
+    h4 = _resample(h1, 4) if h1 else []
+    ringkasan = "\n".join(x for x in [
+        _ringkas_tf("D1", d1), _ringkas_tf("H4", h4),
+        _ringkas_tf("H1", h1), _ringkas_tf("M15", m15)] if x)
+    terbaru = max([b[-1][0] for b in (m15, h1, d1) if b], default=0)
+    umur_jam = (time.time() - terbaru) / 3600 if terbaru else 999
+    jam_data = (datetime.fromtimestamp(terbaru, timezone.utc) + timedelta(hours=8)).strftime("%d-%m-%Y %H:%M WITA")
+    basi = " DATA BASI/pasar tutup: candle terakhir sudah lama, jangan dipakai entry." if umur_jam > 6 else ""
+    prompt = (f"Analisa multi-timeframe {label} dari data OHLCV asli di bawah (sumber Yahoo Finance, "
+              f"data terakhir {jam_data}).{basi}\n{ringkasan}\n"
+              "Pakai Direction (D1/H4) -> Location (H1 support/resistance) -> Execution (M15 timing). "
+              "Sebut sumber dan jam data di awal. Urutkan: 1) bias TF besar, 2) support/resistance dari angka di atas, "
+              "3) indikator (EMA/RSI/MACD/ATR) sesuai angka, jangan mengarang, 4) skenario utama dan lawan: "
+              "area entry, invalidasi/stop, target, RR, 5) status valid/watch/no-trade (RR di bawah 1:2 atau data basi = no-trade). "
+              "Akhiri catatan bukan saran finansial.")
+    msgs = [{"role": "system", "content": sys_prompt(chat_id, "chart trading xauusd")},
+            {"role": "user", "content": prompt}]
+    return chat_router(chat_id, msgs, max(max_tok(chat_id), 2000))
+
+ANALISA_RE = re.compile(r"(?i)^(?:analisa|analisis|analyze|cek|lihat)\s+(?:chart\s+|harga\s+)?"
+                        r"([a-zA-Z0-9.^=-]{2,12})(?:\s+(?:m15|h1|h4|d1|multi))?\s*$")
+
+
 def handle(chat_id, uid, msg):
     text = (msg.get("text") or "").strip()
     photo = msg.get("photo") or []
@@ -1106,7 +1240,7 @@ def handle(chat_id, uid, msg):
         except Exception as e:
             send(chat_id, f"Error token: {e}")
     elif cmd == "/ping":
-        send(chat_id, "Pong, bot hidup v23.")
+        send(chat_id, "Pong, bot hidup v24.")
     elif cmd == "/id":
         send(chat_id, f"ID Telegram kamu: {uid}\nID chat: {chat_id}")
     elif cmd == "/status":
@@ -1116,11 +1250,25 @@ def handle(chat_id, uid, msg):
             tok = usage_text()
         except Exception as e:
             tok = f"token: error {e}"
-        send(chat_id, f"Bot hidup v23\nUptime: {up}\nWaktu: {wita}\nModel: {model_aktif(chat_id)} ({MODEL_PILIHAN[model_aktif(chat_id)][1]})\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
+        send(chat_id, f"Bot hidup v24\nUptime: {up}\nWaktu: {wita}\nModel: {model_aktif(chat_id)} ({MODEL_PILIHAN[model_aktif(chat_id)][1]})\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
     elif cmd.startswith("/"):
         send(chat_id, "Perintah tidak dikenal.\n\n" + HELP)
+    elif cmd in ("/analisa", "/analisis", "/chart"):
+        typing(chat_id)
+        try:
+            send(chat_id, analisa_chart(chat_id, arg.split()[0] if arg else "xauusd"))
+        except Exception as e:
+            send(chat_id, f"Error analisa: {e}")
     else:
         full = f"(konteks pesan sebelumnya: {rtext})\n{text}" if rtext else text
+        m_analisa = ANALISA_RE.match(text)
+        if m_analisa and re.sub(r"[^a-z0-9]", "", m_analisa.group(1).lower()) in SIMBOL_YAHOO:
+            typing(chat_id)
+            try:
+                send(chat_id, analisa_chart(chat_id, m_analisa.group(1)))
+            except Exception as e:
+                send(chat_id, f"Error analisa: {e}")
+            return
         auto = perlu_agent_v2(text) or (
             bool(rtext and URL_RE.search(rtext))
             and bool(re.search(r"(?i)\b(ringkas|jelaskan|isi|apa)\b", text)))
@@ -1184,7 +1332,7 @@ def bot_loop():
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         missing = [n for n, v in [("TELEGRAM_BOT_TOKEN", TG_TOKEN), ("APMIX_API_KEY", APMIX_KEY)] if not v]
-        body = (f"bot telegram ai v23 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
+        body = (f"bot telegram ai v24 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
                 f"{datetime.now(timezone.utc).isoformat()}").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
