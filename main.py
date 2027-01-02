@@ -43,6 +43,30 @@ SYS_DETAIL = ("Kamu asisten AI berbahasa Indonesia yang membantu. Jawab lengkap,
               "link, github/repo, atau kata cari/buka otomatis diambilkan halamannya oleh bot, jadi "
               "jangan pernah bilang tidak bisa browsing atau tidak bisa buka GitHub. Yang belum bisa: "
               "download dan kirim file video." + FORMAT_TELEGRAM)
+
+# Pengetahuan trading adaptasi ringkas dari skill GitHub berlisensi bebas:
+# tradermonty/claude-trading-skills (MIT), SKE-Labs/agent-trading-skills (Apache-2.0),
+# staskh/trading_skills (MIT), mahmoud20138/Tradecraft (MIT). Ditulis ulang, bukan salinan.
+TRADING_SKILL = (
+ " SKILL TRADING (pakai hanya untuk pertanyaan/analisa trading): "
+ "1) Struktur dulu: tren dari HH/HL (naik) atau LH/LL (turun), timeframe besar menentukan bias, "
+ "timeframe kecil hanya timing; sebut support/resistance dari swing dan area reaksi harga, bukan angka karangan. "
+ "2) Pola chart/candle hanya valid di lokasi penting (S/R, tren) dan perlu konfirmasi penutupan candle; "
+ "satu pola saja bukan sinyal. "
+ "3) Indikator sebagai konfirmasi confluence, bukan penentu tunggal: EMA20/50/200 arah tren, RSI momentum/divergensi, "
+ "MACD momentum, ATR volatilitas untuk jarak stop, VWAP/ADX bila relevan. Jangan mengarang nilai indikator yang tidak terlihat/diberikan. "
+ "4) Setiap skenario wajib: bias, area entry, invalidasi/stop loss, target, rasio risk:reward; RR di bawah 1:2 atau data kurang = no-trade/watch. "
+ "5) Risk management: risiko per trade kecil (umum 0,5-1% modal), position size = risiko uang / jarak stop, "
+ "stop berbasis struktur/ATR bukan asal, perhatikan drawdown, korelasi posisi, dan biaya spread/slippage. "
+ "6) Sentiment/berita/kalender ekonomi hanya konteks, bukan alasan entry sendirian; waspadai rilis besar. "
+ "7) Backtest/strategi: aturan harus jelas tanpa diskresi, uji out-of-sample/walk-forward, stress slippage, "
+ "waspada overfitting; hasil backtest bukan jaminan. "
+ "8) Selalu beri skenario lawan dan syarat batalnya, akhiri catatan bukan saran finansial. "
+ "Jangan memberi sinyal pasti, jangan menjanjikan profit.")
+TRADING_RE = re.compile(r"(?i)\b(trading|chart|xauusd|gold|emas|forex|btc|bitcoin|crypto|saham|support|resistance|"
+                        r"rsi|macd|ema|candle|backtest|risk reward|stop loss|take profit|entry|breakout|"
+                        r"sentimen|fear and greed|indikator|analisa teknikal|teknikal)\b")
+
 HELP = ("Perintah:\n"
         "/help - daftar perintah\n"
         "/token - sisa token Apmix\n"
@@ -254,8 +278,9 @@ def chat_router(chat_id, msgs, max_tokens):
         return kilo_chat(msgs, max_tokens, model)
     return apmix_chat(msgs, max_tokens, model)
 
-def sys_prompt(chat_id):
-    return SYS_DETAIL if MODE.get(chat_id) == "detail" else SYS_SINGKAT
+def sys_prompt(chat_id, text=""):
+    base = SYS_DETAIL if MODE.get(chat_id) == "detail" else SYS_SINGKAT
+    return base + TRADING_SKILL if TRADING_RE.search(text or "") else base
 
 def max_tok(chat_id):
     return 3000 if MODE.get(chat_id) == "detail" else 1500
@@ -263,7 +288,7 @@ def max_tok(chat_id):
 def ask_ai(chat_id, text):
     hist = HIST.setdefault(chat_id, [])
     hist.append({"role": "user", "content": text})
-    msgs = [{"role": "system", "content": sys_prompt(chat_id)}] + hist[-6:]
+    msgs = [{"role": "system", "content": sys_prompt(chat_id, text)}] + hist[-6:]
     ans = chat_router(chat_id, msgs, max_tok(chat_id))
     if looks_raw(ans) and not re.search(r"(?i)\b(kode|script|program|html|json|css|python|javascript|rust|php)\b", text):
         ans = jelaskan_ulang(ans)
@@ -284,12 +309,15 @@ def ask_ai_image(chat_id, file_id, caption):
     path, img = tg_file_bytes(file_id)
     mime = "image/png" if path.lower().endswith(".png") else "image/jpeg"
     b64 = base64.b64encode(img).decode()
-    prompt = ("Analisa gambar ini dalam Bahasa Indonesia. Kalau ini chart trading: sebut tren, "
-              "support/resistance yang terlihat, dan pola penting. Akhiri dengan catatan ini "
-              "bukan saran finansial. Kalau bukan chart, jelaskan isinya singkat dan jelas.")
+    prompt = ("Analisa gambar ini dalam Bahasa Indonesia. Kalau ini chart trading, urutkan: "
+              "1) tren dan struktur HH/HL atau LH/LL, 2) support/resistance yang terlihat, "
+              "3) pola chart/candle dan konfirmasinya, 4) indikator yang TERLIHAT saja (EMA/RSI/MACD/ATR/VWAP), "
+              "jangan mengarang angka, 5) skenario utama dan lawan beserta invalidasi, area entry, stop, target, "
+              "dan perkiraan RR bila angkanya terbaca, 6) status valid/watch/no-trade (RR di bawah 1:2 = no-trade). "
+              "Akhiri catatan bukan saran finansial. Kalau bukan chart, jelaskan isinya singkat dan jelas.")
     if caption:
         prompt += " Permintaan user: " + caption
-    msgs = [{"role": "system", "content": sys_prompt(chat_id)},
+    msgs = [{"role": "system", "content": sys_prompt(chat_id, "chart trading " + (caption or ""))},
             {"role": "user", "content": [{"type": "text", "text": prompt},
                                           {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}]}]
     last = None
@@ -1043,7 +1071,7 @@ def handle(chat_id, uid, msg):
         except Exception as e:
             send(chat_id, f"Error token: {e}")
     elif cmd == "/ping":
-        send(chat_id, "Pong, bot hidup v21.")
+        send(chat_id, "Pong, bot hidup v22.")
     elif cmd == "/id":
         send(chat_id, f"ID Telegram kamu: {uid}\nID chat: {chat_id}")
     elif cmd == "/status":
@@ -1053,7 +1081,7 @@ def handle(chat_id, uid, msg):
             tok = usage_text()
         except Exception as e:
             tok = f"token: error {e}"
-        send(chat_id, f"Bot hidup v21\nUptime: {up}\nWaktu: {wita}\nModel: {model_aktif(chat_id)} ({MODEL_PILIHAN[model_aktif(chat_id)][1]})\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
+        send(chat_id, f"Bot hidup v22\nUptime: {up}\nWaktu: {wita}\nModel: {model_aktif(chat_id)} ({MODEL_PILIHAN[model_aktif(chat_id)][1]})\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
     elif cmd.startswith("/"):
         send(chat_id, "Perintah tidak dikenal.\n\n" + HELP)
     else:
@@ -1121,7 +1149,7 @@ def bot_loop():
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         missing = [n for n, v in [("TELEGRAM_BOT_TOKEN", TG_TOKEN), ("APMIX_API_KEY", APMIX_KEY)] if not v]
-        body = (f"bot telegram ai v21 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
+        body = (f"bot telegram ai v22 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
                 f"{datetime.now(timezone.utc).isoformat()}").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
