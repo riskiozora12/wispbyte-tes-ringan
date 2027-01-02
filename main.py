@@ -12,7 +12,7 @@ if os.path.exists(".env"):
 
 TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 APMIX_KEY = os.environ.get("APMIX_API_KEY", "")
-MODEL = os.environ.get("APMIX_MODEL", "tencent/hy4.1-flash-free")
+MODEL = os.environ.get("APMIX_MODEL", "deepseek-v4.1-flash-1214-free")
 PORT = int(os.environ.get("PORT") or os.environ.get("SERVER_PORT") or 9736)
 START = time.time()
 STATE = {"ready": bool(TG_TOKEN and APMIX_KEY), "owner": None, "last": None}
@@ -990,7 +990,7 @@ def handle(chat_id, uid, msg):
         except Exception as e:
             send(chat_id, f"Error token: {e}")
     elif cmd == "/ping":
-        send(chat_id, "Pong, bot hidup v19.")
+        send(chat_id, "Pong, bot hidup v20.")
     elif cmd == "/id":
         send(chat_id, f"ID Telegram kamu: {uid}\nID chat: {chat_id}")
     elif cmd == "/status":
@@ -1000,7 +1000,7 @@ def handle(chat_id, uid, msg):
             tok = usage_text()
         except Exception as e:
             tok = f"token: error {e}"
-        send(chat_id, f"Bot hidup v19\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
+        send(chat_id, f"Bot hidup v20\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
     elif cmd.startswith("/"):
         send(chat_id, "Perintah tidak dikenal.\n\n" + HELP)
     else:
@@ -1068,7 +1068,7 @@ def bot_loop():
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         missing = [n for n, v in [("TELEGRAM_BOT_TOKEN", TG_TOKEN), ("APMIX_API_KEY", APMIX_KEY)] if not v]
-        body = (f"bot telegram ai v19 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
+        body = (f"bot telegram ai v20 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
                 f"{datetime.now(timezone.utc).isoformat()}").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
