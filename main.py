@@ -298,7 +298,11 @@ def chat_router(chat_id, msgs, max_tokens):
     jalur, model = MODEL_PILIHAN[model_aktif(chat_id)]
     if jalur == "kilo":
         return kilo_chat(msgs, max_tokens, model)
-    return apmix_chat(msgs, max_tokens, model)
+    try:
+        return apmix_chat(msgs, max_tokens, model)
+    except Exception as e:
+        print("apmix gagal, fallback kilo:", e, flush=True)
+        return kilo_chat(msgs, max_tokens, "kilo-auto/free")
 
 def sys_prompt(chat_id, text=""):
     base = SYS_DETAIL if MODE.get(chat_id) == "detail" else SYS_SINGKAT
@@ -1240,7 +1244,7 @@ def handle(chat_id, uid, msg):
         except Exception as e:
             send(chat_id, f"Error token: {e}")
     elif cmd == "/ping":
-        send(chat_id, "Pong, bot hidup v24.")
+        send(chat_id, "Pong, bot hidup v25.")
     elif cmd == "/id":
         send(chat_id, f"ID Telegram kamu: {uid}\nID chat: {chat_id}")
     elif cmd == "/status":
@@ -1250,7 +1254,7 @@ def handle(chat_id, uid, msg):
             tok = usage_text()
         except Exception as e:
             tok = f"token: error {e}"
-        send(chat_id, f"Bot hidup v24\nUptime: {up}\nWaktu: {wita}\nModel: {model_aktif(chat_id)} ({MODEL_PILIHAN[model_aktif(chat_id)][1]})\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
+        send(chat_id, f"Bot hidup v25\nUptime: {up}\nWaktu: {wita}\nModel: {model_aktif(chat_id)} ({MODEL_PILIHAN[model_aktif(chat_id)][1]})\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
     elif cmd.startswith("/"):
         send(chat_id, "Perintah tidak dikenal.\n\n" + HELP)
     elif cmd in ("/analisa", "/analisis", "/chart"):
@@ -1332,7 +1336,7 @@ def bot_loop():
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         missing = [n for n, v in [("TELEGRAM_BOT_TOKEN", TG_TOKEN), ("APMIX_API_KEY", APMIX_KEY)] if not v]
-        body = (f"bot telegram ai v24 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
+        body = (f"bot telegram ai v25 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
                 f"{datetime.now(timezone.utc).isoformat()}").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
