@@ -13,6 +13,15 @@ if os.path.exists(".env"):
 TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 APMIX_KEY = os.environ.get("APMIX_API_KEY", "")
 MODEL = os.environ.get("APMIX_MODEL", "deepseek-v4.1-flash-1214-free")
+MODEL_PILIHAN = {  # nama pilihan -> (jalur, model)
+    "deepseek": ("apmix", "deepseek-v4.1-flash-1214-free"),
+    "hy4": ("apmix", "tencent/hy4.1-flash-free"),
+    "kilo": ("kilo", "kilo-auto/free"),
+}
+PILIHAN_CHAT = {}  # chat_id -> "deepseek" | "hy4" | "kilo" (default deepseek)
+KILO_VISION = ["particle-ai/particle-1:free",
+               "nvidia/nemotron-3.5-super-vl:free",
+               "openrouter/free"]
 PORT = int(os.environ.get("PORT") or os.environ.get("SERVER_PORT") or 9736)
 START = time.time()
 STATE = {"ready": bool(TG_TOKEN and APMIX_KEY), "owner": None, "last": None}
@@ -45,7 +54,7 @@ HELP = ("Perintah:\n"
         "/terjemah <teks> - terjemahkan (otomatis arahnya)\n"
         "/singkat - mode hemat token (default)\n"
         "/detail - mode jawaban lengkap\n"
-        "/model - model yang dipakai\n"
+        "/model [kilo|deepseek|hy4] - lihat/ganti model chat\n"
         "/models - daftar model tersedia\n"
         "/artikel <topik> - tulis artikel\n"
         "/agent <tugas> - agen AI pakai alat: web, GitHub, file, gambar\n"
@@ -170,8 +179,9 @@ def delete_status(chat_id, message_id):
     except Exception:
         pass
 
-def apmix_chat(msgs, max_tokens):
-    body = json.dumps({"model": MODEL, "messages": msgs, "max_tokens": max_tokens}).encode()
+def apmix_chat(msgs, max_tokens, model=None):
+    model = model or MODEL
+    body = json.dumps({"model": model, "messages": msgs, "max_tokens": max_tokens}).encode()
     last = None
     for attempt in range(3):
         req = urllib.request.Request(
@@ -192,7 +202,7 @@ def apmix_chat(msgs, max_tokens):
                                 {"role": "user", "content": "Lanjutkan persis dari potongan terakhir sampai kalimat dan jawaban selesai. Jangan ulangi bagian sebelumnya, jangan mulai dari awal."}]
                 req2 = urllib.request.Request(
                     "https://api.apmix.ai/v1/chat/completions",
-                    data=json.dumps({"model": MODEL, "messages": msgs2, "max_tokens": max_tokens}).encode(),
+                    data=json.dumps({"model": model, "messages": msgs2, "max_tokens": max_tokens}).encode(),
                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {APMIX_KEY}"}, method="POST")
                 with urllib.request.urlopen(req2, timeout=120) as r:
                     out = json.load(r)
@@ -209,7 +219,7 @@ def apmix_chat(msgs, max_tokens):
                 raise RuntimeError("AI membalas kosong, coba kirim lagi atau pakai /detail")
             # Kosong biasanya token habis di penalaran: naikkan batas + paksa jawab sekarang.
             msgs = msgs + [{"role": "user", "content": "Balas sekarang dengan jawaban akhir yang jelas dan ringkas. Jangan kosong, jangan berpikir panjang."}]
-            body = json.dumps({"model": MODEL, "messages": msgs, "max_tokens": max(max_tokens, 2000) * (attempt + 2)}).encode()
+            body = json.dumps({"model": model, "messages": msgs, "max_tokens": max(max_tokens, 2000) * (attempt + 2)}).encode()
             time.sleep(2)
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "ignore")[:300]
@@ -218,6 +228,31 @@ def apmix_chat(msgs, max_tokens):
                 raise last
             time.sleep(3)
     raise last
+
+def kilo_chat(msgs, max_tokens, model="kilo-auto/free"):
+    """Kilo AI Gateway anonim, tanpa key, model :free saja."""
+    body = json.dumps({"model": model, "messages": msgs, "max_tokens": max_tokens}).encode()
+    req = urllib.request.Request(
+        "https://ai-gateway.kilo.ai/api/v1/chat/completions", data=body,
+        headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=180) as r:
+        out = json.load(r)
+    _c = out["choices"][0]["message"].get("content") or ""
+    if isinstance(_c, list):
+        _c = "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in _c)
+    ans = str(_c).strip()
+    if not ans:
+        raise RuntimeError("Kilo membalas kosong, coba lagi")
+    return ans
+
+def model_aktif(chat_id):
+    return PILIHAN_CHAT.get(chat_id, "deepseek")
+
+def chat_router(chat_id, msgs, max_tokens):
+    jalur, model = MODEL_PILIHAN[model_aktif(chat_id)]
+    if jalur == "kilo":
+        return kilo_chat(msgs, max_tokens, model)
+    return apmix_chat(msgs, max_tokens, model)
 
 def sys_prompt(chat_id):
     return SYS_DETAIL if MODE.get(chat_id) == "detail" else SYS_SINGKAT
@@ -229,7 +264,7 @@ def ask_ai(chat_id, text):
     hist = HIST.setdefault(chat_id, [])
     hist.append({"role": "user", "content": text})
     msgs = [{"role": "system", "content": sys_prompt(chat_id)}] + hist[-6:]
-    ans = apmix_chat(msgs, max_tok(chat_id))
+    ans = chat_router(chat_id, msgs, max_tok(chat_id))
     if looks_raw(ans) and not re.search(r"(?i)\b(kode|script|program|html|json|css|python|javascript|rust|php)\b", text):
         ans = jelaskan_ulang(ans)
     hist.append({"role": "assistant", "content": ans})
@@ -249,12 +284,21 @@ def ask_ai_image(chat_id, file_id, caption):
     path, img = tg_file_bytes(file_id)
     mime = "image/png" if path.lower().endswith(".png") else "image/jpeg"
     b64 = base64.b64encode(img).decode()
-    prompt = caption or "Analisa gambar ini, jelaskan isinya dengan singkat dan jelas dalam Bahasa Indonesia."
+    prompt = ("Analisa gambar ini dalam Bahasa Indonesia. Kalau ini chart trading: sebut tren, "
+              "support/resistance yang terlihat, dan pola penting. Akhiri dengan catatan ini "
+              "bukan saran finansial. Kalau bukan chart, jelaskan isinya singkat dan jelas.")
+    if caption:
+        prompt += " Permintaan user: " + caption
     msgs = [{"role": "system", "content": sys_prompt(chat_id)},
             {"role": "user", "content": [{"type": "text", "text": prompt},
                                           {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}]}]
-    return apmix_chat(msgs, max_tok(chat_id))
-
+    last = None
+    for model in KILO_VISION:
+        try:
+            return kilo_chat(msgs, max(max_tok(chat_id), 2000), model)
+        except Exception as e:
+            last = e
+    raise RuntimeError(f"vision Kilo gagal semua model: {last}")
 def send_photo(chat_id, img, caption):
     boundary = uuid.uuid4().hex
     parts = []
@@ -973,7 +1017,16 @@ def handle(chat_id, uid, msg):
             except Exception as e:
                 send(chat_id, f"Error AI: {e}")
     elif cmd == "/model":
-        send(chat_id, f"Model: {MODEL}")
+        pilih = (arg or "").strip().lower()
+        if pilih in MODEL_PILIHAN:
+            PILIHAN_CHAT[chat_id] = pilih
+            send(chat_id, f"Model chat diganti ke {pilih} ({MODEL_PILIHAN[pilih][1]}).")
+        elif pilih:
+            send(chat_id, "Pilihan tidak dikenal. Pakai: /model kilo, /model deepseek, atau /model hy4")
+        else:
+            aktif = model_aktif(chat_id)
+            send(chat_id, f"Model aktif: {aktif} ({MODEL_PILIHAN[aktif][1]})\n"
+                          "Ganti: /model kilo | /model deepseek | /model hy4")
     elif cmd == "/models":
         try:
             req = urllib.request.Request("https://api.apmix.ai/v1/models",
@@ -990,7 +1043,7 @@ def handle(chat_id, uid, msg):
         except Exception as e:
             send(chat_id, f"Error token: {e}")
     elif cmd == "/ping":
-        send(chat_id, "Pong, bot hidup v20.")
+        send(chat_id, "Pong, bot hidup v21.")
     elif cmd == "/id":
         send(chat_id, f"ID Telegram kamu: {uid}\nID chat: {chat_id}")
     elif cmd == "/status":
@@ -1000,7 +1053,7 @@ def handle(chat_id, uid, msg):
             tok = usage_text()
         except Exception as e:
             tok = f"token: error {e}"
-        send(chat_id, f"Bot hidup v20\nUptime: {up}\nWaktu: {wita}\nModel: {MODEL}\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
+        send(chat_id, f"Bot hidup v21\nUptime: {up}\nWaktu: {wita}\nModel: {model_aktif(chat_id)} ({MODEL_PILIHAN[model_aktif(chat_id)][1]})\nMode: {MODE.get(chat_id, 'singkat')}\n{tok}")
     elif cmd.startswith("/"):
         send(chat_id, "Perintah tidak dikenal.\n\n" + HELP)
     else:
@@ -1068,7 +1121,7 @@ def bot_loop():
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         missing = [n for n, v in [("TELEGRAM_BOT_TOKEN", TG_TOKEN), ("APMIX_API_KEY", APMIX_KEY)] if not v]
-        body = (f"bot telegram ai v20 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
+        body = (f"bot telegram ai v21 {'siap' if STATE['ready'] else 'menunggu ' + ' dan '.join(missing) + ' di .env'} "
                 f"{datetime.now(timezone.utc).isoformat()}").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
